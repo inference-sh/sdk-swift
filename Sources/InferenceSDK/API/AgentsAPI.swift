@@ -78,9 +78,9 @@ public struct AgentsAPI: Sendable {
         try await client.decode(client.send(client.request("agents/\(namespace)/\(name)", method: "GET")))
     }
 
-    /// GET /agents/internal-tools: internal tool categories available to agents.
+    /// GET /agents/builtin-tools: built-in tool categories available to agents.
     public func getInternalTools() async throws -> [InternalToolDefinition] {
-        try await client.decode(client.send(client.request("agents/internal-tools", method: "GET")))
+        try await client.decode(client.send(client.request("agents/builtin-tools", method: "GET")))
     }
 
     /// GET /agents/{id}/card: A2A protocol agent card. Raw JSON — not wrapped
