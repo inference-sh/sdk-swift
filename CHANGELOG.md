@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.35.0
+
+Matching api-v1658 (go/models v0.8.218). Added types `CredentialHosts`, `CredentialMethodDTO`, `AuthMethodKeyCheck` and `StaffViewAvailableMeta`, and the `staff_view_available` error code. Added fields: credential connect `vaultId` and `hosts`, connect response `scopes`, `CredentialDTO.scopesUnconfirmed` and `hosts`, `CredentialConfigDTO.personalApp` and `methods`, approval `denyOptions`, `SecretSendDTO.secret`, `declaredByApp`, `subject`, `subjectName`, `taskId` and `sandboxId`, `SetupAction.or`, and form `notifyOnSubmission` / `weeklyDigest`. No types removed.
+
+`SecretSendDTO.agent`, `agentId` and `agentVersionId` are now optional: a secret can be sent from a task or sandbox as well as an agent.
+
+`getInternalTools` calls `GET /agents/builtin-tools`.
+
 ## 0.34.0
 
 Matching api-v1623. Added `Scope.remotesExecute` (`remotes:execute`: starts commands, terminals and agent sessions on a remote; `remotes:write` implies it except in a list made only of remotes scopes, a daemon's key), `InternalToolsConfig.credentials`, `RemoteSandbox.mountNs` / `noMountNs`, and the `nothing_to_invoice` error code.
