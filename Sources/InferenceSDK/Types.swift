@@ -1021,6 +1021,10 @@ public struct AgentVersionDTO: Codable, Sendable {
     /// sandbox_create makes get, cut to what the run can hand on. Absent:
     /// none.
     public var apiScopes: [Scope]?
+    /// Vault is the id of the agent's vault: a run of it by a member of the
+    /// agent's team takes its logins and secrets from this vault alone (a
+    /// provider it lacks is missing). Absent: none, the runner's own.
+    public var vault: String?
     /// VisitorReads is the scope groups of the team's resources (knowledge,
     /// files, artifacts, remotes) a visitor of an embed of this version can
     /// have it read by id, beyond what it configures by name. Set when the
@@ -1053,6 +1057,7 @@ public struct AgentVersionDTO: Codable, Sendable {
         outputSchema: JSONValue? = nil,
         contentGuard: ContentGuardConfig? = nil,
         apiScopes: [Scope]? = nil,
+        vault: String? = nil,
         visitorReads: [ScopeGroup]? = nil
     ) {
         self.id = id
@@ -1079,6 +1084,7 @@ public struct AgentVersionDTO: Codable, Sendable {
         self.outputSchema = outputSchema
         self.contentGuard = contentGuard
         self.apiScopes = apiScopes
+        self.vault = vault
         self.visitorReads = visitorReads
     }
 
@@ -1107,6 +1113,7 @@ public struct AgentVersionDTO: Codable, Sendable {
         case outputSchema = "output_schema"
         case contentGuard = "content_guard"
         case apiScopes = "api_scopes"
+        case vault = "vault"
         case visitorReads = "visitor_reads"
     }
 }
@@ -1198,6 +1205,11 @@ public struct AgentConfigInput: Codable, Sendable {
     /// reads, apps:execute, files:write and apps:write, none the writer
     /// does not hold.
     public var apiScopes: [Scope]?
+    /// Vault names the agent's vault, by id or by name (stored as the id):
+    /// a run of it by a member of the agent's team takes its logins and
+    /// secrets from this vault alone, never the runner's own. A vault
+    /// of the agent's team the writer can read. Empty: none.
+    public var vault: String?
 
     public init(
         name: String? = nil,
@@ -1214,7 +1226,8 @@ public struct AgentConfigInput: Codable, Sendable {
         hooks: [LifecycleHookConfig]? = nil,
         outputSchema: JSONValue? = nil,
         contentGuard: ContentGuardConfig? = nil,
-        apiScopes: [Scope]? = nil
+        apiScopes: [Scope]? = nil,
+        vault: String? = nil
     ) {
         self.name = name
         self.description = description
@@ -1231,6 +1244,7 @@ public struct AgentConfigInput: Codable, Sendable {
         self.outputSchema = outputSchema
         self.contentGuard = contentGuard
         self.apiScopes = apiScopes
+        self.vault = vault
     }
 
     enum CodingKeys: String, CodingKey {
@@ -1249,6 +1263,7 @@ public struct AgentConfigInput: Codable, Sendable {
         case outputSchema = "output_schema"
         case contentGuard = "content_guard"
         case apiScopes = "api_scopes"
+        case vault = "vault"
     }
 }
 
@@ -8956,6 +8971,10 @@ public struct ErrorCode: RawRepresentable, Codable, Hashable, Sendable {
     /// one, or a free app run without a balance. Meta is
     /// PaymentMethodRequiredMeta; clients send the user to BillingPage.
     public static let paymentMethodRequired = ErrorCode(rawValue: "payment_method_required")
+    /// ErrorCodePaymentDeclined (400): the cardholder's bank declined a
+    /// charge of a saved card; the message is its reason. Not a 402: the
+    /// caller is not asked to pay first.
+    public static let paymentDeclined = ErrorCode(rawValue: "payment_declined")
     /// Form submissions (409): the form is not open, or its submit policy
     /// already holds the caller's submission.
     public static let formClosed = ErrorCode(rawValue: "form_closed")

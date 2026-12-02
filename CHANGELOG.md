@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.36.0
+
+Matching api-v1670 (go/models v0.8.220). Added the `payment_declined` error code (400: the cardholder's bank declined a saved-card charge; the message carries the bank's reason) and the agent config and version `vault` field. No types removed.
+
 ## 0.35.0
 
 Matching api-v1658 (go/models v0.8.218). Added types `CredentialHosts`, `CredentialMethodDTO`, `AuthMethodKeyCheck` and `StaffViewAvailableMeta`, and the `staff_view_available` error code. Added fields: credential connect `vaultId` and `hosts`, connect response `scopes`, `CredentialDTO.scopesUnconfirmed` and `hosts`, `CredentialConfigDTO.personalApp` and `methods`, approval `denyOptions`, `SecretSendDTO.secret`, `declaredByApp`, `subject`, `subjectName`, `taskId` and `sandboxId`, `SetupAction.or`, and form `notifyOnSubmission` / `weeklyDigest`. No types removed.
