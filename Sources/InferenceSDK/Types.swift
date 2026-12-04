@@ -2379,19 +2379,25 @@ public struct AdminElevationStatus: Codable, Sendable {
     public var adminPower: Bool
     public var adminPowerUntil: String?
     public var adminPowerWithheld: String?
+    /// AdminActionUntil is when the admin action window ends, while the
+    /// power is held and the window is open: until then admin writes and
+    /// sensitive admin actions ask nothing more.
+    public var adminActionUntil: String?
 
     public init(
         elevated: Bool = false,
         adminUntil: String? = nil,
         adminPower: Bool = false,
         adminPowerUntil: String? = nil,
-        adminPowerWithheld: String? = nil
+        adminPowerWithheld: String? = nil,
+        adminActionUntil: String? = nil
     ) {
         self.elevated = elevated
         self.adminUntil = adminUntil
         self.adminPower = adminPower
         self.adminPowerUntil = adminPowerUntil
         self.adminPowerWithheld = adminPowerWithheld
+        self.adminActionUntil = adminActionUntil
     }
 
     enum CodingKeys: String, CodingKey {
@@ -2400,6 +2406,7 @@ public struct AdminElevationStatus: Codable, Sendable {
         case adminPower = "admin_power"
         case adminPowerUntil = "admin_power_until"
         case adminPowerWithheld = "admin_power_withheld"
+        case adminActionUntil = "admin_action_until"
     }
 }
 
@@ -19432,8 +19439,9 @@ public struct AuthMethod: Codable, Sendable {
     /// authorize URL and the token body; default "client_id" (TikTok:
     /// "client_key").
     public var clientIdParam: String?
-    /// ExtraAuthorizeParams are appended to the authorize URL verbatim
-    /// (Google's access_type=offline). AddScopesParams override them when
+    /// ExtraAuthorizeParams are appended to the authorize URL (Google's
+    /// access_type=offline). Values are templates ({{application_id}} from
+    /// the app's extra keys); one that renders blank is left out. AddScopesParams override them when
     /// re-authorizing for more scopes (Google's include_granted_scopes).
     public var extraAuthorizeParams: [String: String]?
     public var addScopesParams: [String: String]?
@@ -19497,6 +19505,11 @@ public struct AuthMethod: Codable, Sendable {
     public var clientAuth: AuthMethodClientAuth?
     /// empty = form
     public var tokenRequest: AuthMethodTokenRequest?
+    /// TokenParams are fields added to a token request, by its grant_type,
+    /// for a server that wants more than RFC 6749's (Basecamp's
+    /// type=web_server on the code exchange, type=refresh on a refresh).
+    /// Values are templates. Empty = none.
+    public var tokenParams: [String: [String: String]]?
     /// Headers go on every request to the provider (User-Agent for Reddit,
     /// Notion-Version); values are templates ({{client_id}} for Twitch's
     /// Client-Id).
@@ -19582,6 +19595,7 @@ public struct AuthMethod: Codable, Sendable {
         revocationEndpoint: String? = nil,
         clientAuth: AuthMethodClientAuth? = nil,
         tokenRequest: AuthMethodTokenRequest? = nil,
+        tokenParams: [String: [String: String]]? = nil,
         headers: [String: String]? = nil,
         tokenResponseHook: String? = nil,
         refresh: AuthMethodRefresh? = nil,
@@ -19639,6 +19653,7 @@ public struct AuthMethod: Codable, Sendable {
         self.revocationEndpoint = revocationEndpoint
         self.clientAuth = clientAuth
         self.tokenRequest = tokenRequest
+        self.tokenParams = tokenParams
         self.headers = headers
         self.tokenResponseHook = tokenResponseHook
         self.refresh = refresh
@@ -19698,6 +19713,7 @@ public struct AuthMethod: Codable, Sendable {
         case revocationEndpoint = "revocation_endpoint"
         case clientAuth = "client_auth"
         case tokenRequest = "token_request"
+        case tokenParams = "token_params"
         case headers = "headers"
         case tokenResponseHook = "token_response_hook"
         case refresh = "refresh"
@@ -21742,12 +21758,17 @@ public struct StepUpAction: RawRepresentable, Codable, Hashable, Sendable {
     /// StepUpSecretReveal: read a stored secret's value or a webhook signing
     /// secret, or generate a new signing secret (target: the request).
     public static let stepUpSecretReveal = StepUpAction(rawValue: "secret_reveal")
-    /// StepUpAdminSession: open the staff browser session's ten-minute admin
-    /// action window, inside which admin writes pass.
+    /// StepUpAdminSession: open the staff browser session's admin action
+    /// window (admin.session.action_window, fifteen minutes), inside which
+    /// admin writes pass. Any authenticator proof of the session opens it
+    /// too, so it is asked only once the window has closed.
     public static let stepUpAdminSession = StepUpAction(rawValue: "admin_session")
-    /// StepUpAdminSensitive: one sensitive admin action, every time, window
-    /// or not (impersonation, revealing a setting's secret, a device
-    /// identity, exporting voucher codes). Target: the request.
+    /// StepUpAdminSensitive: a sensitive admin action (impersonation, a ban,
+    /// revealing a setting's secret, a device identity, exporting voucher
+    /// codes, a role change). Viewing as a team and a ban or unban are
+    /// answered without asking by the admin action window while the session
+    /// holds platform power from the same client (auth.staffWindowCovers);
+    /// the rest ask every time. Target: the request.
     public static let stepUpAdminSensitive = StepUpAction(rawValue: "admin_sensitive")
     /// StepUpTeamMemberChange: add someone to a team, invite them, or change
     /// a member's role (target: team|email or user|role).
@@ -22080,6 +22101,7 @@ public struct NotificationType: RawRepresentable, Codable, Hashable, Sendable {
     public static let subscriptionCanceled = NotificationType(rawValue: "subscription_canceled")
     public static let subscriptionPaymentFailed = NotificationType(rawValue: "subscription_payment_failed")
     public static let subscriptionTrialEnding = NotificationType(rawValue: "subscription_trial_ending")
+    public static let paymentDue = NotificationType(rawValue: "payment_due")
     /// Account notifications
     public static let welcome = NotificationType(rawValue: "welcome")
     public static let welcomeAgents = NotificationType(rawValue: "welcome_agents")
