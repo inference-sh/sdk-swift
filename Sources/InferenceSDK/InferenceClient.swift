@@ -67,6 +67,10 @@ public struct InferenceClient: Sendable {
     /// person's own sessions; anything else, this default included, as the
     /// API.
     public var clientSource = "inference-sdk-swift"
+    /// Each sandbox's remote id, as `sandboxes.exec` last found it. A
+    /// reference, so copies of the client share it (as the JS client's one
+    /// SandboxesAPI does).
+    let sandboxRemoteIds = SandboxRemoteIDs()
 
     public init(baseURL: URL = URL(string: "https://api.inference.sh")!, apiKey: String,
                 onMessage: (@Sendable ([ResponseMessage]) -> Void)? = nil) {
@@ -232,12 +236,32 @@ public struct InferenceClient: Sendable {
     func send(_ req: URLRequest, upload: Data? = nil, retries: Int = 0) async throws -> Data {
         guard carriesAuth(req) else { return try await sendRetrying(req, upload: upload, retries: retries) }
         do {
-            return try await sendAuthorized(req, upload: upload, retries: retries)
+            let data = try await sendAuthorized(req, upload: upload, retries: retries)
+            // A held request (exec wait, file import/export) answers 200
+            // before its outcome; when it fails, the body under that 200 is
+            // a problem.
+            if let status = Self.problemStatus(data) {
+                throw InferenceError.http(status: status, body: String(decoding: data.prefix(2000), as: UTF8.self))
+            }
+            return data
         } catch let error as InferenceError {
             // Reported here, after the 401 retry, so a cured 401 never is.
             if case .http = error { onFailure?(error) }
             throw error
         }
+    }
+
+    /// The status of a problem+json body (RFC 9457): an object with a
+    /// numeric `status` of 400 or more and a `title`, `detail` or `type`.
+    /// js/sdk-js http/client.ts problemStatus.
+    static func problemStatus(_ data: Data) -> Int? {
+        // Every API answer is an object; most carry no top-level status.
+        guard data.first == UInt8(ascii: "{"), data.range(of: Data(#""status""#.utf8)) != nil,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let status = (obj["status"] as? NSNumber)?.doubleValue,
+              status >= 400, status < 1_000_000 else { return nil }
+        guard obj["title"] is String || obj["detail"] is String || obj["type"] is String else { return nil }
+        return Int(status)
     }
 
     private func sendAuthorized(_ req: URLRequest, upload: Data?, retries: Int) async throws -> Data {
