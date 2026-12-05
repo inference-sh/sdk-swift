@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+Sandboxes. `client.sandboxes.create(name:)` returns a `Sandbox` handle once the sandbox runs: `run` (a shell command line, or an argv) waits and returns a `CommandResult` (`stdout`, `stderr`, `exitCode`, `ok`, `check()`); `spawn` starts a command and returns a `SandboxProcess` whose `output()` streams its chunks, with `kill()` and `wait()`; `files.read`, `readText`, `write`, `list` and `delete`; `start`, `stop`, `delete`, `refresh`; `client.sandboxes.withSandbox` stops it after its closure. Underneath, `SandboxesAPI` mirrors the JS SDK's id-based calls (`list`, `get`, `create`, `start`, `stop`, `delete`, `exec`, `listFiles`, `deleteFile`, `importFile`, `exportFile`, `readFile`, `readTextFile`, `writeFile`, `limits`). Errors are `SandboxError`.
+
+A problem body (RFC 9457) the API sends under a 200, as a held request does when it fails after its heartbeat, is thrown as `InferenceError.http` with the problem's status. `files.upload` deletes the file record when the PUT to storage fails.
+
 ## 0.36.0
 
 Matching api-v1670 (go/models v0.8.220). Added the `payment_declined` error code (400: the cardholder's bank declined a saved-card charge; the message carries the bank's reason) and the agent config and version `vault` field. No types removed.
