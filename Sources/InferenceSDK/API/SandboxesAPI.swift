@@ -302,8 +302,8 @@ public struct SandboxesAPI: Sendable {
                 client.sandboxRemoteIds[id] = nil
             }
         }
-        let remoteId = try await remoteId(id)
-        return try await body(remoteId)
+        let looked = try await remoteId(id)
+        return try await body(looked)
     }
 
     /// The remote of a running sandbox, looked up and kept for the next exec.
