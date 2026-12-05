@@ -13,6 +13,8 @@
 //   its copies, since `client.sandboxes` is a new value on every access.
 // - `SandboxExecOptions.stdin` is added (ExecRunCreateRequest.stdin).
 // - Errors JS throws as Error / RangeError are `SandboxError`.
+// - startExec, getExec, execOutput, killExec and rememberRemote follow the
+//   JS handle's additions to SandboxesAPI (sdk-js#839).
 //
 // Scopes: reads need `sandboxes:read`, writes `sandboxes:write`; exec
 // needs `remotes:execute` (go/api routes.go).
@@ -170,7 +172,7 @@ struct ExecRunCreateBody: Encodable {
 }
 
 /// One sequenced chunk of a run's output (the API's ExecRunOutputDTO).
-public struct SandboxOutputChunk: Codable, Sendable {
+public struct SandboxExecOutput: Codable, Sendable {
     public var seq: Int
     /// "stdout" or "stderr".
     public var stream: String
@@ -181,36 +183,38 @@ public struct SandboxOutputChunk: Codable, Sendable {
         self.stream = stream
         self.data = data
     }
-
-    public var text: String { String(decoding: data, as: UTF8.self) }
 }
 
-/// What the sandbox API and the `Sandbox` handle throw besides `InferenceError`.
-public enum SandboxError: Error, LocalizedError, Sendable {
-    /// The sandbox is not running, so it has no remote to run on.
-    case notRunning(id: String, status: SandboxStatus)
-    /// The sandbox runs but its remote has not connected yet.
-    case noRemote(id: String)
-    /// The sandbox failed to start (its `statusReason`).
-    case failed(id: String, reason: String)
-    /// A wait ran out (starting the sandbox, a background command).
-    case timedOut(String)
-    /// An argument the API would refuse, refused before any request.
-    case invalidArgument(String)
-    /// A command's run did not exit 0 (`CommandResult.check`).
-    case command(CommandResult)
+/// Any failure of the sandbox API and handle besides the API's own
+/// `InferenceError` (which the handle wraps in one: `cause`, `statusCode`).
+open class SandboxError: Error, LocalizedError, @unchecked Sendable {
+    public let message: String
+    /// The HTTP status, when the API refused the call.
+    public let statusCode: Int?
+    /// The underlying error, if any.
+    public let cause: Error?
 
-    public var errorDescription: String? {
-        switch self {
-        case .notRunning(let id, let status): return "sandbox \(id) is \(status.rawValue), not running; start it first"
-        case .noRemote(let id): return "sandbox \(id) has no remote yet; wait until it is running"
-        case .failed(let id, let reason): return "sandbox \(id) failed\(reason.isEmpty ? "" : ": \(reason)")"
-        case .timedOut(let what): return what
-        case .invalidArgument(let what): return what
-        case .command(let r):
-            if let code = r.exitCode { return "command exited \(code): \(r.stderr.suffix(500))" }
-            return "command \(r.run.status.rawValue)\(r.run.error.map { ": \($0)" } ?? "")"
-        }
+    public init(_ message: String, statusCode: Int? = nil, cause: Error? = nil) {
+        self.message = message
+        self.statusCode = statusCode
+        self.cause = cause
+    }
+
+    public var errorDescription: String? { message }
+}
+
+/// A command that did not exit 0, thrown by `CommandResult.check`.
+public final class CommandError: SandboxError, @unchecked Sendable {
+    public let result: CommandResult
+
+    public init(_ result: CommandResult) {
+        self.result = result
+        let how = result.timedOut ? "timed out"
+            : result.run.status == .exited ? "exited with code \(result.exitCode)"
+            : "was \(result.run.status.rawValue)"
+        let tail = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(separator: "\n", omittingEmptySubsequences: false).suffix(5).joined(separator: "\n")
+        super.init("command \(how)\(tail.isEmpty ? "" : ": \(tail)")")
     }
 }
 
@@ -276,7 +280,7 @@ public struct SandboxesAPI: Sendable {
         let wait = options.waitSeconds
         // 0 would answer the bare run, not a result: the API waits only for 1 or more.
         guard wait >= 1, wait <= Self.execWaitMax else {
-            throw SandboxError.invalidArgument("waitSeconds is whole seconds from 1 to \(Self.execWaitMax), not \(wait)")
+            throw SandboxError("waitSeconds is whole seconds from 1 to \(Self.execWaitMax), not \(wait)")
         }
         return try await onRemote(id) { remoteId in
             let req = try client.request("remotes/\(remoteId)/execs", body: ExecRunCreateBody(command, options))
@@ -285,11 +289,36 @@ public struct SandboxesAPI: Sendable {
         }
     }
 
-    /// POST /remotes/{id}/execs without a wait: the run, started.
-    func dispatch(_ id: String, _ command: String, _ options: SandboxExecOptions) async throws -> SandboxExecRun {
+    /// Start a command on a running sandbox and return at once: the run.
+    /// Follow it with `getExec` and `execOutput`; end it with `killExec`.
+    /// `options.waitSeconds` is not read.
+    public func startExec(_ id: String, _ command: String, _ options: SandboxExecOptions = SandboxExecOptions()) async throws -> SandboxExecRun {
         try await onRemote(id) { remoteId in
             try await client.decode(client.send(client.request("remotes/\(remoteId)/execs", body: ExecRunCreateBody(command, options))))
         }
+    }
+
+    /// GET /execs/{id}: a run, its status and, once it has ended, its exit code.
+    public func getExec(_ runId: String) async throws -> SandboxExecRun {
+        try await client.decode(client.send(client.request("execs/\(runId)", method: "GET")))
+    }
+
+    /// GET /execs/{id}/output?after_seq=N: the run's output chunks after seq
+    /// `afterSeq` (0 for all), in order, at most 2000 per call.
+    public func execOutput(_ runId: String, afterSeq: Int = 0) async throws -> [SandboxExecOutput] {
+        let chunks: [SandboxExecOutput]? = try await client.decode(client.send(client.request(
+            "execs/\(runId)/output", method: "GET", query: [URLQueryItem(name: "after_seq", value: String(afterSeq))])))
+        return chunks ?? []
+    }
+
+    /// POST /execs/{id}/signal: kill a running command.
+    public func killExec(_ runId: String) async throws {
+        _ = try await client.send(client.request("execs/\(runId)/signal"))
+    }
+
+    /// Keep `remoteId` as the sandbox's remote for the next exec.
+    public func rememberRemote(_ id: String, _ remoteId: String) {
+        client.sandboxRemoteIds[id] = remoteId
     }
 
     /// Calls `body` with the sandbox's kept remote id; when that remote went
@@ -309,26 +338,14 @@ public struct SandboxesAPI: Sendable {
     /// The remote of a running sandbox, looked up and kept for the next exec.
     private func remoteId(_ id: String) async throws -> String {
         let sandbox = try await get(id)
-        guard sandbox.status == .running else { throw SandboxError.notRunning(id: id, status: sandbox.status) }
-        guard let remoteId = sandbox.remoteId, !remoteId.isEmpty else { throw SandboxError.noRemote(id: id) }
+        guard sandbox.status == .running else {
+            throw SandboxError("sandbox \(id) is \(sandbox.status.rawValue), not running; start it first")
+        }
+        guard let remoteId = sandbox.remoteId, !remoteId.isEmpty else {
+            throw SandboxError("sandbox \(id) has no remote yet; wait until it is running")
+        }
         client.sandboxRemoteIds[id] = remoteId
         return remoteId
-    }
-
-    /// GET /execs/{id}: an exec run.
-    func execRun(_ runId: String) async throws -> SandboxExecRun {
-        try await client.decode(client.send(client.request("execs/\(runId)", method: "GET")))
-    }
-
-    /// GET /execs/{id}/output?after_seq=N: the run's output chunks after a cursor, in order.
-    func execOutput(_ runId: String, afterSeq: Int) async throws -> [SandboxOutputChunk] {
-        try await client.decode(client.send(client.request(
-            "execs/\(runId)/output", method: "GET", query: [URLQueryItem(name: "after_seq", value: String(afterSeq))])))
-    }
-
-    /// POST /execs/{id}/signal: kill a running exec.
-    func signalExec(_ runId: String) async throws {
-        _ = try await client.send(client.request("execs/\(runId)/signal"))
     }
 
     /// GET /sandboxes/{id}/files?path=: the directory at an absolute path on a running sandbox.
@@ -389,7 +406,7 @@ public struct SandboxesAPI: Sendable {
     /// takes no empty upload: make an empty file with `exec` (`touch`).
     public func writeFile(_ id: String, path: String, data: Data) async throws -> SandboxFileTransferDTO {
         guard !data.isEmpty else {
-            throw SandboxError.invalidArgument("\(path): an empty file is not uploaded; make it with exec(\"touch\")")
+            throw SandboxError("\(path): an empty file is not uploaded; make it with exec(\"touch\")")
         }
         let name = path.split(separator: "/").last.map(String.init) ?? "file"
         let file = try await client.files.upload(data, filename: name, contentType: "application/octet-stream")

@@ -226,11 +226,11 @@ private enum ReadmeExamples {
     static func sandboxes(client: InferenceClient) async throws {
         let sb = try await client.sandboxes.create(name: "build", vcpus: 2)
         let r = try await sb.run("ls -la /work")
-        print(r.stdout, r.stderr, r.exitCode ?? -1, r.ok)
+        print(r.stdout, r.stderr, r.exitCode, r.ok)
         try r.check()
 
         try await sb.files.write("/work/a.py", "print('hi')")
-        let out = try await sb.run(["python3", "/work/a.py"], cwd: "/work", env: ["CI": "1"], timeout: .seconds(30))
+        let out = try await sb.run(["python3", "/work/a.py"], cwd: "/work", env: ["CI": "1"], timeout: 30)
         let source = try await sb.files.readText("/work/a.py")
         let listing = try await sb.files.list("/work")
         _ = (out, source, listing)
@@ -251,7 +251,7 @@ private enum ReadmeExamples {
         try await sb.start()
         try await sb.refresh()
         _ = try await client.sandboxes.sandbox(sb.id)
-        _ = try await Sandbox.list(client)
+        _ = try await Sandbox.list(client: client)
         _ = try await client.sandboxes.limits()
         try await sb.delete()
     }

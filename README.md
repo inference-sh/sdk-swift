@@ -230,22 +230,22 @@ App outputs that are files come back as urls. `TaskResultDTO.fileURL(_:)` reads 
 
 ## Sandboxes
 
-A sandbox is a Linux box on our engines that you run commands and keep files on. `create` waits until it runs:
+A sandbox is a Linux box on our engines that you run commands and keep files on. `create` waits until it runs with its remote connected (`wait: false` returns at once); with no name it is `sandbox-<random>`. A string command runs through `sh -c`, an array runs as given; `timeout` is in seconds.
 
 ```swift
 let sb = try await client.sandboxes.create(name: "build", vcpus: 2)
 let r = try await sb.run("ls -la /work")       // a shell command line (sh -c)
-print(r.stdout, r.stderr, r.exitCode ?? -1, r.ok)
-try r.check()                                    // throws SandboxError.command(r) unless it exited 0
+print(r.stdout, r.stderr, r.exitCode, r.ok)
+try r.check()                                    // throws CommandError (a SandboxError) unless it exited 0
 
 try await sb.files.write("/work/a.py", "print('hi')")
-let out = try await sb.run(["python3", "/work/a.py"], cwd: "/work", env: ["CI": "1"], timeout: .seconds(30))
+let out = try await sb.run(["python3", "/work/a.py"], cwd: "/work", env: ["CI": "1"], timeout: 30)
 let source = try await sb.files.readText("/work/a.py")
 let listing = try await sb.files.list("/work")
 try await sb.stop()
 ```
 
-`withSandbox` stops it after the closure, also when the closure throws:
+`withSandbox` stops it after the closure, also when the closure throws, unless `keep: true`:
 
 ```swift
 let stdout = try await client.sandboxes.withSandbox(name: "scratch") { sb in
@@ -264,9 +264,9 @@ for try await chunk in server.output() {
 try await server.kill()
 ```
 
-`sb.start()`, `sb.stop()`, `sb.delete()` and `sb.refresh()` manage it; `client.sandboxes.sandbox(id)` and `Sandbox.list(client)` find existing ones. Files move through your file storage (an upload then an import, an export then a download) and the storage copy is deleted after.
+`sb.start()`, `sb.stop()`, `sb.delete()` and `sb.refresh()` manage it; `client.sandboxes.sandbox(ref)` finds one by id, name or remote id, and `Sandbox.list(client: client)` lists them all. Files move through your file storage (an upload then an import, an export then a download) and the storage copy is deleted after; an empty file is made on the box with a command. Without a client, `Sandbox.create`, `get` and `list` use `INFERENCE_API_KEY`. Failures are `SandboxError`; the API's own error is its `cause`.
 
-The id-based calls underneath mirror the JS SDK: `client.sandboxes.list`, `get`, `create(CreateSandboxRequest)`, `start`, `stop`, `delete`, `exec(id, command, SandboxExecOptions)` (runs as given, no shell, waits up to 600 seconds), `listFiles`, `deleteFile`, `importFile`, `exportFile`, `readFile`, `readTextFile`, `writeFile` and `limits`.
+The id-based calls underneath mirror the JS SDK: `client.sandboxes.list`, `get`, `create(CreateSandboxRequest)`, `start`, `stop`, `delete`, `exec(id, command, SandboxExecOptions)` (runs as given, no shell, waits up to 600 seconds), `startExec`, `getExec`, `execOutput`, `killExec`, `listFiles`, `deleteFile`, `importFile`, `exportFile`, `readFile`, `readTextFile`, `writeFile` and `limits`.
 
 ## Live Functions
 
