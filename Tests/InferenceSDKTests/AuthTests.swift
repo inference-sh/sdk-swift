@@ -332,8 +332,10 @@ final class AuthTests: XCTestCase {
             XCTAssertEqual(status, 401)
         } catch { XCTFail("\(error)") }
         let hosts = StubProtocol.recorded.map { $0.request.url?.host ?? "" }
-        XCTAssertEqual(hosts, ["api.inference.sh", "storage.example.com"])
-        XCTAssertEqual(StubProtocol.recorded.map(\.authorization), ["Bearer at", nil])
+        // The third call drops the file record the failed PUT left (DELETE /files/{id}).
+        XCTAssertEqual(hosts, ["api.inference.sh", "storage.example.com", "api.inference.sh"])
+        XCTAssertEqual(StubProtocol.recorded.last?.request.httpMethod, "DELETE")
+        XCTAssertEqual(StubProtocol.recorded.map(\.authorization), ["Bearer at", nil, "Bearer at"])
         #if !canImport(FoundationNetworking)  // corelibs does not hand upload bodies to URLProtocol
         XCTAssertEqual(StubProtocol.recorded[1].body, Data("hello".utf8))
         #endif
