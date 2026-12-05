@@ -40,7 +40,13 @@ public struct FilesAPI: Sendable {
         put.setValue(contentType, forHTTPHeaderField: "Content-Type")
         put.setValue("", forHTTPHeaderField: "Expect") // R2 resets on 100-continue
         put.timeoutInterval = 300
-        _ = try await client.send(put, upload: data, retries: 2)
+        do {
+            _ = try await client.send(put, upload: data, retries: 2)
+        } catch {
+            // The record was counted at its size and holds nothing: drop it.
+            try? await delete(file.id)
+            throw error
+        }
         return file
     }
 }
