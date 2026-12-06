@@ -67,6 +67,10 @@ public struct InferenceClient: Sendable {
     /// person's own sessions; anything else, this default included, as the
     /// API.
     public var clientSource = "inference-sdk-swift"
+    /// Each sandbox's remote id, as `sandboxes.exec` last found it. A
+    /// reference, so copies of the client share it (as the JS client's one
+    /// SandboxesAPI does).
+    let sandboxRemoteIds = SandboxRemoteIDs()
 
     public init(baseURL: URL = URL(string: "https://api.inference.sh")!, apiKey: String,
                 onMessage: (@Sendable ([ResponseMessage]) -> Void)? = nil) {

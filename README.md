@@ -228,6 +228,48 @@ let task = try await client.tasks.run(ApiAppRunRequest(
 
 App outputs that are files come back as urls. `TaskResultDTO.fileURL(_:)` reads either shape apps use (a bare url or `{"uri": ...}`), and `client.download(_:)` fetches the bytes.
 
+## Sandboxes
+
+A sandbox is a Linux box on our engines that you run commands and keep files on. `create` waits until it runs with its remote connected (`wait: false` returns at once); with no name it is `sandbox-<random>`. A string command runs through `sh -c`, an array runs as given; `timeout` is in seconds.
+
+```swift
+let sb = try await client.sandboxes.create(name: "build", vcpus: 2)
+let r = try await sb.run("ls -la /work")       // a shell command line (sh -c)
+print(r.stdout, r.stderr, r.exitCode, r.ok)
+try r.check()                                    // throws CommandError (a SandboxError) unless it exited 0
+
+try await sb.files.write("/work/a.py", "print('hi')")
+let out = try await sb.run(["python3", "/work/a.py"], cwd: "/work", env: ["CI": "1"], timeout: 30)
+let source = try await sb.files.readText("/work/a.py")
+let listing = try await sb.files.list("/work")
+try await sb.stop()
+```
+
+`withSandbox` stops it after the closure, also when the closure throws, unless `keep: true`:
+
+```swift
+let stdout = try await client.sandboxes.withSandbox(name: "scratch") { sb in
+    try await sb.run("uname -a").check().stdout
+}
+```
+
+A long-running command: `spawn` returns at once; `output()` streams its stdout and stderr chunks, `kill()` ends it, `wait()` returns its result.
+
+```swift
+let server = try await sb.spawn("npm run dev", cwd: "/work/app")
+for try await chunk in server.output() {
+    print(chunk.stream, chunk.text, terminator: "")
+    if chunk.text.contains("ready") { break }
+}
+try await server.kill()
+```
+
+`sb.stop()` lets running commands finish, for up to 2 minutes, and refuses new ones meanwhile; `sb.stop(force: true)` (or `client.sandboxes.stop(id, force: true)`) stops at once, ending them. `withSandbox` ends with a plain stop.
+
+`sb.start()`, `sb.stop()`, `sb.delete()` and `sb.refresh()` manage it; `client.sandboxes.sandbox(ref)` finds one by id, name or remote id, and `Sandbox.list(client: client)` lists them all. Files move through your file storage (an upload then an import, an export then a download) and the storage copy is deleted after; an empty file is made on the box with a command. Without a client, `Sandbox.create`, `get` and `list` use `INFERENCE_API_KEY`. Failures are `SandboxError`; the API's own error is its `cause`.
+
+The id-based calls underneath mirror the JS SDK: `client.sandboxes.list`, `get`, `create(CreateSandboxRequest)`, `start`, `stop`, `delete`, `exec(id, command, SandboxExecOptions)` (runs as given, no shell, waits up to 600 seconds), `startExec`, `getExec`, `execOutput`, `killExec`, `listFiles`, `deleteFile`, `importFile`, `exportFile`, `readFile`, `readTextFile`, `writeFile` and `limits`.
+
 ## Live Functions
 
 A stream function keeps a socket open with its caller for the life of the task: audio and messages go both ways until the caller closes or the app returns. `client.live` starts the task and dials its socket.
@@ -565,6 +607,7 @@ try await client.knowledge.delete(entry.id)
 | `client.chats` | `list`, `get`, `update`, `delete`, `getStatus`, `stop`, `cancelMessage`, `stream` |
 | `client.apps` | `list`, `get`, `getByName`, create, update, versions, visibility, licenses |
 | `client.files` | `upload`, `list`, `get`, `delete` |
+| `client.sandboxes`, `Sandbox` | `create`, `run`, `spawn`, `files`, `withSandbox`, `start`, `stop`, `delete`; id-based `exec`, files, `limits` |
 | `client.sockets` | `open`, `get`, `list`, `forTask`, `access`, `delete` |
 | `client.live`, `LiveSession` | Stream functions (above) |
 | `InferenceAudio` | `Microphone`, `PCMPlayer`, `LiveTranscriber`, `LiveVoiceCall`, `CrashSafeRecorder` (above) |

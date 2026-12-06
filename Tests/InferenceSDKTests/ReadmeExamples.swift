@@ -223,6 +223,39 @@ private enum ReadmeExamples {
         func fetchTokenFromMyBackend(forceRefresh: Bool) async throws -> String { "" }
     }
 
+    static func sandboxes(client: InferenceClient) async throws {
+        let sb = try await client.sandboxes.create(name: "build", vcpus: 2)
+        let r = try await sb.run("ls -la /work")
+        print(r.stdout, r.stderr, r.exitCode, r.ok)
+        try r.check()
+
+        try await sb.files.write("/work/a.py", "print('hi')")
+        let out = try await sb.run(["python3", "/work/a.py"], cwd: "/work", env: ["CI": "1"], timeout: 30)
+        let source = try await sb.files.readText("/work/a.py")
+        let listing = try await sb.files.list("/work")
+        _ = (out, source, listing)
+        try await sb.stop()
+
+        let stdout = try await client.sandboxes.withSandbox(name: "scratch") { sb in
+            try await sb.run("uname -a").check().stdout
+        }
+        _ = stdout
+
+        let server = try await sb.spawn("npm run dev", cwd: "/work/app")
+        for try await chunk in server.output() {
+            print(chunk.stream, chunk.text, terminator: "")
+            if chunk.text.contains("ready") { break }
+        }
+        try await server.kill()
+
+        try await sb.start()
+        try await sb.refresh()
+        _ = try await client.sandboxes.sandbox(sb.id)
+        _ = try await Sandbox.list(client: client)
+        _ = try await client.sandboxes.limits()
+        try await sb.delete()
+    }
+
     static func knowledge(client: InferenceClient, markdown: String) async throws {
         let entry = try await client.knowledge.create(KnowledgeCreateRequest(
             name: "standup-2026-09-27",

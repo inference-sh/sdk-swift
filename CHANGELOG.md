@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+Sandboxes, the same shape as the JS SDK's `Sandbox` handle. `client.sandboxes.create(name:)` (or `Sandbox.create`) returns a `Sandbox` once it runs with its remote connected (`wait: false` returns at once; no name is `sandbox-<random>`): `run` (a string through `sh -c`, an array as given; `timeout` in seconds) waits and returns a `CommandResult` (`stdout`, `stderr`, `exitCode`, `ok`, `timedOut`, `check()` throws `CommandError`); `spawn` starts a command and returns a `SandboxProcess` (`output()`, `kill()`, `wait()`); `files.read`, `readText`, `write`, `list` and `delete`; `start`, `stop`, `delete`, `refresh`, `ready`; `Sandbox.get` by id, name or remote id; `Sandbox.list` every page; `client.sandboxes.withSandbox` stops it after its closure unless `keep`. Underneath, `SandboxesAPI` mirrors the JS SDK's id-based calls (`list`, `get`, `create`, `start`, `stop`, `delete`, `exec`, `startExec`, `getExec`, `execOutput`, `killExec`, `listFiles`, `deleteFile`, `importFile`, `exportFile`, `readFile`, `readTextFile`, `writeFile`, `limits`). Failures are `SandboxError`.
+
+Nothing waits on a held HTTP request: `exec` and `Sandbox.run` start the command and poll its run (GET /execs/{id}, 250 ms backing off to 2 s, then its output page by page), and `importFile`, `exportFile`, `readFile` and `writeFile` follow the run the API answers a transfer with (`SandboxFileTransferDTO.run`) until it ends; one that does not exit 0 throws `SandboxError` naming the path, how it ended and its stderr. `writeFile` deletes the storage copy only once the import's run has ended. An API that still holds transfers answers their finished result, which is taken as is. `files.upload` deletes the file record when the PUT to storage fails.
+
 ## 0.36.0
 
 Matching api-v1670 (go/models v0.8.220). Added the `payment_declined` error code (400: the cardholder's bank declined a saved-card charge; the message carries the bank's reason) and the agent config and version `vault` field. No types removed.
