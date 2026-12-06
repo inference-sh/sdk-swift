@@ -459,6 +459,22 @@ final class SandboxesTests: XCTestCase {
         XCTAssertEqual(body(1)["args"] as? [String], ["-c", #"mkdir -p "$(dirname "$1")" && : > "$1""#, "sh", "/tmp/dir/empty"])
     }
 
+    func testStopSendsForceOnlyWhenAsked() async throws {
+        let stopping = Self.data(Self.sandbox(status: "stopping", desired: "stopped"))
+        let c = client([stopping, stopping, Self.data(Self.sandbox()), stopping])
+        _ = try await c.sandboxes.stop("sb1")
+        _ = try await c.sandboxes.stop("sb1", force: true)
+        let sb = try await c.sandboxes.sandbox("sb1")
+        try await sb.stop(force: true)
+        XCTAssertEqual(StubProtocol.recorded.map(\.path),
+                       ["/sandboxes/sb1/stop", "/sandboxes/sb1/stop", "/sandboxes/sb1", "/sandboxes/sb1/stop"])
+        XCTAssertTrue(StubProtocol.recorded[0].body.isEmpty, "a plain stop sends no body")
+        for i in [1, 3] {
+            XCTAssertEqual(body(i).count, 1)
+            XCTAssertEqual(body(i)["force"] as? Bool, true)
+        }
+    }
+
     func testWithSandboxStopsAfterTheClosureThrows() async throws {
         struct Boom: Error {}
         let c = client([Self.data(Self.sandbox()),

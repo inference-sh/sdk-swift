@@ -397,11 +397,13 @@ public final class Sandbox: @unchecked Sendable {
         return self
     }
 
-    /// Stop the sandbox. The record stays; start() runs it again.
+    /// Stop the sandbox. The record stays; start() runs it again. Running
+    /// commands finish first, for up to 2 minutes; `force: true` stops it at
+    /// once, ending them.
     @discardableResult
-    public func stop() async throws -> Sandbox {
+    public func stop(force: Bool = false) async throws -> Sandbox {
         let id = self.id
-        set(try await call("stopping sandbox \(id)") { try await api.stop(id) })
+        set(try await call("stopping sandbox \(id)") { try await api.stop(id, force: force) })
         return self
     }
 

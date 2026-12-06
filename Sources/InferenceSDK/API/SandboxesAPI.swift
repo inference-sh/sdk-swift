@@ -260,10 +260,16 @@ public struct SandboxesAPI: Sendable {
         try await client.decode(client.send(client.request("sandboxes/\(id)/start")))
     }
 
-    /// POST /sandboxes/{id}/stop. The record and its remote stay.
-    public func stop(_ id: String) async throws -> SandboxDTO {
+    /// POST /sandboxes/{id}/stop. The record and its remote stay. A plain
+    /// stop lets running commands finish, for up to 2 minutes, and refuses
+    /// new ones meanwhile; `force: true` stops it at once, ending them.
+    public func stop(_ id: String, force: Bool = false) async throws -> SandboxDTO {
         client.sandboxRemoteIds[id] = nil
-        return try await client.decode(client.send(client.request("sandboxes/\(id)/stop")))
+        // A plain stop sends no body.
+        // TODO: use the generated StopSandboxRequest once Types.swift has it.
+        var req = client.request("sandboxes/\(id)/stop")
+        if force { req = try client.request("sandboxes/\(id)/stop", body: ["force": true]) }
+        return try await client.decode(client.send(req))
     }
 
     /// DELETE /sandboxes/{id}: stop it, then remove the record and its remote.

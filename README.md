@@ -264,6 +264,8 @@ for try await chunk in server.output() {
 try await server.kill()
 ```
 
+`sb.stop()` lets running commands finish, for up to 2 minutes, and refuses new ones meanwhile; `sb.stop(force: true)` (or `client.sandboxes.stop(id, force: true)`) stops at once, ending them. `withSandbox` ends with a plain stop.
+
 `sb.start()`, `sb.stop()`, `sb.delete()` and `sb.refresh()` manage it; `client.sandboxes.sandbox(ref)` finds one by id, name or remote id, and `Sandbox.list(client: client)` lists them all. Files move through your file storage (an upload then an import, an export then a download) and the storage copy is deleted after; an empty file is made on the box with a command. Without a client, `Sandbox.create`, `get` and `list` use `INFERENCE_API_KEY`. Failures are `SandboxError`; the API's own error is its `cause`.
 
 The id-based calls underneath mirror the JS SDK: `client.sandboxes.list`, `get`, `create(CreateSandboxRequest)`, `start`, `stop`, `delete`, `exec(id, command, SandboxExecOptions)` (runs as given, no shell, waits up to 600 seconds), `startExec`, `getExec`, `execOutput`, `killExec`, `listFiles`, `deleteFile`, `importFile`, `exportFile`, `readFile`, `readTextFile`, `writeFile` and `limits`.
