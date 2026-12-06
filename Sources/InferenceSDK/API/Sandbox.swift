@@ -176,23 +176,17 @@ public struct SandboxProcess: Sendable {
 
     /// Wait for it to end and return its whole output.
     public func wait() async throws -> CommandResult {
-        var run = try await refresh()
-        while !run.status.isTerminal {
-            try await sleep(seconds: Sandbox.pollInterval)
-            run = try await refresh()
-        }
-        var decoder = OutputDecoder()
-        var out = ["stdout": "", "stderr": ""]
-        var after = 0
-        while true {
-            let chunks = try await call("reading output") { try await api.execOutput(id, afterSeq: after) }
-            if chunks.isEmpty { break }
-            for c in chunks {
-                after = max(after, c.seq)
-                out[c.stream, default: ""] += decoder.decode(c)
-            }
-        }
-        return CommandResult(run: run, stdout: out["stdout"] ?? "", stderr: out["stderr"] ?? "")
+        try await finish(refresh())
+    }
+
+    /// Follows `run` (this process's run as last read) until it ends, then
+    /// reads its whole output.
+    func finish(_ run: SandboxExecRun) async throws -> CommandResult {
+        let api = self.api, id = self.id
+        let ended = try await call("reading the run") { try await api.follow(run) }
+        let out = try await call("reading output") { try await api.output(id) }
+        return CommandResult(run: ended, stdout: String(decoding: out["stdout"] ?? Data(), as: UTF8.self),
+                             stderr: String(decoding: out["stderr"] ?? Data(), as: UTF8.self))
     }
 }
 
@@ -246,7 +240,8 @@ public struct SandboxFiles: Sendable {
 /// `Sandbox.get` or `Sandbox.list`. Without a client these use
 /// INFERENCE_API_KEY.
 public final class Sandbox: @unchecked Sendable {
-    /// How often status and output are polled, in seconds.
+    /// How often `ready` and `SandboxProcess.output` poll, in seconds. A
+    /// command's run is polled from 250 ms, backing off to 2 s.
     public static var pollInterval: TimeInterval = 1
     /// Seconds `create`, `start` and `ready` wait by default.
     public static let defaultReadyTimeout: TimeInterval = 300
@@ -425,14 +420,11 @@ public final class Sandbox: @unchecked Sendable {
     /// Run a program with its arguments, as given (no shell), and wait for it.
     public func run(_ argv: [String], cwd: String? = nil, env: [String: String]? = nil,
                     timeout: TimeInterval? = nil, stdin: String? = nil) async throws -> CommandResult {
-        var (command, options) = try execOptions(argv, cwd: cwd, env: env, stdin: stdin, timeout: timeout)
-        // The API holds the request until the command ends (up to a minute)
-        // and answers the last MiB of each stream; past that, follow the run.
-        options.waitSeconds = 60
+        let (command, options) = try execOptions(argv, cwd: cwd, env: env, stdin: stdin, timeout: timeout)
+        // Start it, then follow the run until it ends and read its output.
         let id = self.id
-        let waited = try await dispatch { try await self.api.exec(id, command, options) }
-        if waited.done { return CommandResult(run: waited.run, stdout: waited.stdout, stderr: waited.stderr) }
-        return try await SandboxProcess(api, waited.run.id).wait()
+        let started = try await dispatch { try await self.api.startExec(id, command, options) }
+        return try await SandboxProcess(api, started.id).finish(started)
     }
 
     /// Start a command line through `sh -c` and return at once (JS:

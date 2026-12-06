@@ -15101,28 +15101,38 @@ public struct SandboxFileExportRequest: Codable, Sendable {
     }
 }
 
-/// SandboxFileTransferDTO answers an import or an export: the path on the
-/// box, the platform file on the other side (its size is the file's), and,
-/// for an export, a short-lived URL that downloads it.
+/// SandboxFileTransferDTO answers an import or an export as soon as it is
+/// started: the path on the box, the platform file on the other side (its
+/// size is the file's), for an export a short-lived URL that downloads it,
+/// and the run that moves the bytes. Follow the run at GET /execs/{id}: the
+/// transfer is done when it has exited 0; any other end failed, with the
+/// reason on its stderr (GET /execs/{id}/output). No run: nothing to move
+/// (an empty file's export), done already.
 public struct SandboxFileTransferDTO: Codable, Sendable {
     public var path: String
     @Indirect public var file: FileDTO?
     public var downloadUrl: String?
+    // TODO(models): ExecRunDTO once the models release carries it; until
+    // then this field is added by hand (SandboxesAPI.swift).
+    public var run: SandboxExecRun?
 
     public init(
         path: String = "",
         file: FileDTO? = nil,
-        downloadUrl: String? = nil
+        downloadUrl: String? = nil,
+        run: SandboxExecRun? = nil
     ) {
         self.path = path
         self.file = file
         self.downloadUrl = downloadUrl
+        self.run = run
     }
 
     enum CodingKeys: String, CodingKey {
         case path = "path"
         case file = "file"
         case downloadUrl = "download_url"
+        case run = "run"
     }
 }
 

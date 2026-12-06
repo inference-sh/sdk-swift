@@ -15,6 +15,14 @@
 // - Errors JS throws as Error / RangeError are `SandboxError`.
 // - startExec, getExec, execOutput, killExec and rememberRemote follow the
 //   JS handle's additions to SandboxesAPI (sdk-js#839).
+// - `SandboxFileTransferDTO.run` is added to the generated type by hand
+//   (Types.swift), as `SandboxExecRun`, until the models release has it.
+//
+// Nothing here relies on the API holding a request open: exec starts the
+// run and follows it (GET /execs/{id}, then its output), and a file import
+// or export follows the run the API answers with. An API that still holds
+// those requests answers the same calls without `wait` at once with the
+// run, and a transfer with its finished result, so both work.
 //
 // Scopes: reads need `sandboxes:read`, writes `sandboxes:write`; exec
 // needs `remotes:execute` (go/api routes.go).
@@ -104,7 +112,7 @@ public struct SandboxExecRun: Codable, Sendable {
 public struct SandboxExecResult: Sendable {
     public var run: SandboxExecRun
     /// false: the command was still running when the wait ran out; it keeps
-    /// running. Read from `run.status` (the API answers no `done`).
+    /// running. Read from `run.status`.
     public var done: Bool
     public var stdout: String
     public var stderr: String
@@ -117,13 +125,6 @@ public struct SandboxExecResult: Sendable {
     }
 }
 
-/// The body under a waited dispatch (the API's ExecRunWaitDTO).
-struct ExecRunWait: Decodable {
-    let run: SandboxExecRun
-    let stdout: String?
-    let stderr: String?
-}
-
 public struct SandboxExecOptions: Sendable {
     public var args: [String]?
     public var cwd: String?
@@ -133,7 +134,8 @@ public struct SandboxExecOptions: Sendable {
     public var stdin: String?
     /// Kill the command after this long (ms).
     public var timeoutMs: Int?
-    /// How long to wait for it to finish, whole seconds from 1 to 600. Default 60.
+    /// How long `exec` follows it before returning, whole seconds from 1 to
+    /// 600. Default 60. The client polls the run; the request is not held.
     public var waitSeconds: Int
 
     public init(args: [String]? = nil, cwd: String? = nil, env: [String]? = nil, stdin: String? = nil,
@@ -236,8 +238,16 @@ public struct SandboxesAPI: Sendable {
     let client: InferenceClient
     init(_ client: InferenceClient) { self.client = client }
 
-    /// The longest `SandboxExecOptions.waitSeconds` the API holds a request.
+    /// The longest `SandboxExecOptions.waitSeconds`.
     public static let execWaitMax = 600
+    /// The bytes of each stream `exec` returns: the last MiB.
+    static let execOutputTail = 1 << 20
+    /// The most chunks GET /execs/{id}/output answers at once.
+    static let outputPageMax = 2000
+    /// Seconds between reads of a run being followed: the first wait, and
+    /// the longest it doubles up to.
+    static var pollFirst: TimeInterval = 0.25
+    static var pollMax: TimeInterval = 2
 
     /// POST /sandboxes/list: the caller's sandboxes, cursor-paginated.
     public func list(_ params: CursorListRequest? = nil) async throws -> CursorListResponse<SandboxDTO> {
@@ -279,20 +289,21 @@ public struct SandboxesAPI: Sendable {
     }
 
     /// Run a command on a running sandbox and wait for it (up to
-    /// `waitSeconds`, default 60). Returns the run with the last MiB of
-    /// stdout and stderr; `done` is false when it is still running. The
-    /// command runs as given, not through a shell.
+    /// `waitSeconds`, default 60): it is started, then its run is polled
+    /// until it ends or the wait runs out. Returns the run with the last MiB
+    /// of stdout and stderr; `done` is false when it is still running (it
+    /// keeps running). The command runs as given, not through a shell.
     public func exec(_ id: String, _ command: String, _ options: SandboxExecOptions = SandboxExecOptions()) async throws -> SandboxExecResult {
         let wait = options.waitSeconds
-        // 0 would answer the bare run, not a result: the API waits only for 1 or more.
         guard wait >= 1, wait <= Self.execWaitMax else {
             throw SandboxError("waitSeconds is whole seconds from 1 to \(Self.execWaitMax), not \(wait)")
         }
-        return try await onRemote(id) { remoteId in
-            let req = try client.request("remotes/\(remoteId)/execs", body: ExecRunCreateBody(command, options))
-            let res: ExecRunWait = try await client.decode(client.send(withQuery(req, [URLQueryItem(name: "wait", value: String(wait))])))
-            return SandboxExecResult(run: res.run, stdout: res.stdout ?? "", stderr: res.stderr ?? "")
-        }
+        let deadline = Date().addingTimeInterval(TimeInterval(wait))
+        let started = try await startExec(id, command, options)
+        let run = try await follow(started, until: deadline)
+        let out = try await output(run.id, keepLast: Self.execOutputTail)
+        return SandboxExecResult(run: run, stdout: String(decoding: out["stdout"] ?? Data(), as: UTF8.self),
+                                 stderr: String(decoding: out["stderr"] ?? Data(), as: UTF8.self))
     }
 
     /// Start a command on a running sandbox and return at once: the run.
@@ -320,6 +331,55 @@ public struct SandboxesAPI: Sendable {
     /// POST /execs/{id}/signal: kill a running command.
     public func killExec(_ runId: String) async throws {
         _ = try await client.send(client.request("execs/\(runId)/signal"))
+    }
+
+    /// Reads `run` again until it has ended or `deadline` (if any) passed,
+    /// waiting `pollFirst` seconds at first and doubling up to `pollMax`.
+    /// Returns the run as last read.
+    func follow(_ run: SandboxExecRun, until deadline: Date? = nil) async throws -> SandboxExecRun {
+        var run = run
+        var delay = Self.pollFirst
+        while !run.status.isTerminal {
+            var pause = delay
+            if let deadline {
+                let left = deadline.timeIntervalSinceNow
+                if left <= 0 { break }
+                pause = min(pause, left)
+            }
+            try await Task.sleep(nanoseconds: UInt64(max(0, pause) * 1_000_000_000))
+            run = try await getExec(run.id)
+            delay = min(delay * 2, Self.pollMax)
+        }
+        return run
+    }
+
+    /// A run's output so far, by stream ("stdout", "stderr"), read page by
+    /// page until a page is short. With `keepLast`, only that many of each
+    /// stream's last bytes, starting on a whole character.
+    func output(_ runId: String, keepLast: Int? = nil) async throws -> [String: Data] {
+        var out: [String: Data] = [:]
+        var cut: Set<String> = []
+        var after = 0
+        while true {
+            let page = try await execOutput(runId, afterSeq: after)
+            for chunk in page {
+                after = max(after, chunk.seq)
+                out[chunk.stream, default: Data()].append(chunk.data)
+                if let keepLast, let bytes = out[chunk.stream], bytes.count > 2 * keepLast {
+                    out[chunk.stream] = Data(bytes.suffix(keepLast))
+                    cut.insert(chunk.stream)
+                }
+            }
+            if page.count < Self.outputPageMax { break }
+        }
+        guard let keepLast else { return out }
+        for (stream, bytes) in out where bytes.count > keepLast || cut.contains(stream) {
+            var tail = Data(bytes.suffix(keepLast))
+            // Drop the rest of a character the cut split.
+            while let b = tail.first, b & 0xC0 == 0x80 { tail = Data(tail.dropFirst()) }
+            out[stream] = tail
+        }
+        return out
     }
 
     /// Keep `remoteId` as the sandbox's remote for the next exec.
@@ -366,24 +426,68 @@ public struct SandboxesAPI: Sendable {
 
     /// Have a running sandbox download a platform file (see `files.upload`)
     /// to an absolute path. The bytes go from storage to the box directly.
+    /// Returns once the box has the file: the API answers with the run that
+    /// moves it, which is followed until it ends; a run that did not exit 0
+    /// throws `SandboxError` with the reason from its stderr.
     public func importFile(_ id: String, path: String, fileId: String) async throws -> SandboxFileTransferDTO {
-        try await client.decode(client.send(client.request(
-            "sandboxes/\(id)/files/import", body: SandboxFileImportRequest(path: path, fileId: fileId))))
+        try await settle(startImport(id, path: path, fileId: fileId), "importing")
     }
 
     /// Have a running sandbox upload the file at an absolute path into a new
-    /// platform file of yours; `downloadUrl` fetches it for 15 minutes.
+    /// platform file of yours; returns once it is uploaded (the run that
+    /// moves it followed as in `importFile`). `downloadUrl` fetches it until
+    /// 15 minutes after the export started.
     public func exportFile(_ id: String, path: String) async throws -> SandboxFileTransferDTO {
-        try await client.decode(client.send(client.request(
-            "sandboxes/\(id)/files/export", body: SandboxFileExportRequest(path: path))))
+        try await settle(startExport(id, path: path), "exporting")
+    }
+
+    private func startImport(_ id: String, path: String, fileId: String) async throws -> SandboxFileTransferDTO {
+        try await startTransfer(path, "importing", client.request(
+            "sandboxes/\(id)/files/import", body: SandboxFileImportRequest(path: path, fileId: fileId)))
+    }
+
+    private func startExport(_ id: String, path: String) async throws -> SandboxFileTransferDTO {
+        try await startTransfer(path, "exporting", client.request(
+            "sandboxes/\(id)/files/export", body: SandboxFileExportRequest(path: path)))
+    }
+
+    /// Sends a transfer. The API answers with its run to follow; an API that
+    /// holds the request answers the finished transfer (a file, no run), or,
+    /// when it failed after answering 200, a body that is neither.
+    private func startTransfer(_ path: String, _ what: String, _ req: URLRequest) async throws -> SandboxFileTransferDTO {
+        let data = try await client.send(req)
+        guard let t = try? client.decode(data) as SandboxFileTransferDTO, t.run != nil || t.file != nil else {
+            let body = String(decoding: data.prefix(2000), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            throw SandboxError("\(what) \(path) failed: \(body.isEmpty ? "the API answered no transfer" : body)")
+        }
+        return t
+    }
+
+    /// Follows a transfer's run until it ends. Exited 0 is done; any other
+    /// end throws `SandboxError` naming the path, how it ended and its
+    /// stderr. No run: done already.
+    private func settle(_ t: SandboxFileTransferDTO, _ what: String) async throws -> SandboxFileTransferDTO {
+        guard let started = t.run else { return t }
+        let run = try await follow(started)
+        var done = t
+        done.run = run
+        if run.status == .exited && run.exitCode == 0 { return done }
+        let how = run.status == .exited ? "exited with code \(run.exitCode.map { String($0) } ?? "?")" : "was \(run.status.rawValue)"
+        // The transfer scripts print why they failed on stderr.
+        let tail: Data? = try? await output(run.id, keepLast: 4096)["stderr"]
+        let stderr = tail.map { String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+        let reason: String? = !stderr.isEmpty ? stderr : run.error.flatMap { $0.isEmpty ? nil : $0 }
+        throw SandboxError("\(what) \(t.path.isEmpty ? "the file" : t.path) failed: the transfer \(how)\(reason.map { ": \($0)" } ?? "")")
     }
 
     /// Read a file from a running sandbox. It goes through your file storage
-    /// (an export, then a download); the storage copy is deleted after.
+    /// (an export, then a download once the export's run has exited 0); the
+    /// storage copy is deleted after.
     public func readFile(_ id: String, path: String) async throws -> Data {
-        let t = try await exportFile(id, path: path)
+        let started = try await startExport(id, path: path)
         let result: Result<Data, Error>
         do {
+            let t = try await settle(started, "exporting")
             guard let s = t.downloadUrl, let url = URL(string: s) else {
                 throw InferenceError.transport("the export of \(path) returned no download URL")
             }
@@ -395,7 +499,7 @@ public struct SandboxesAPI: Sendable {
         } catch {
             result = .failure(error)
         }
-        if let fileId = t.file?.id, !fileId.isEmpty {
+        if let fileId = started.file?.id, !fileId.isEmpty {
             try? await client.files.delete(fileId)
         }
         return try result.get()
@@ -408,22 +512,34 @@ public struct SandboxesAPI: Sendable {
 
     /// Write a file on a running sandbox, making its directory. It goes
     /// through your file storage (an upload, then an import), so it can be
-    /// as large as one upload; the storage copy is deleted after. Storage
-    /// takes no empty upload: make an empty file with `exec` (`touch`).
+    /// as large as one upload; the storage copy is deleted once the import's
+    /// run has ended. When the run cannot be followed to its end (a network
+    /// error, a cancel), the copy is kept, since the box may still be
+    /// reading it. Storage takes no empty upload: make an empty file with
+    /// `exec` (`touch`).
     public func writeFile(_ id: String, path: String, data: Data) async throws -> SandboxFileTransferDTO {
         guard !data.isEmpty else {
             throw SandboxError("\(path): an empty file is not uploaded; make it with exec(\"touch\")")
         }
         let name = path.split(separator: "/").last.map(String.init) ?? "file"
         let file = try await client.files.upload(data, filename: name, contentType: "application/octet-stream")
-        let result: Result<SandboxFileTransferDTO, Error>
+        let started: SandboxFileTransferDTO
         do {
-            result = .success(try await importFile(id, path: path, fileId: file.id))
+            started = try await startImport(id, path: path, fileId: file.id)
         } catch {
-            result = .failure(error)
+            // No run started, or a held import that has ended.
+            try? await client.files.delete(file.id)
+            throw error
         }
-        try? await client.files.delete(file.id)
-        return try result.get()
+        do {
+            let done = try await settle(started, "importing")
+            try? await client.files.delete(file.id)
+            return done
+        } catch let error as SandboxError {
+            // The run ended without the file.
+            try? await client.files.delete(file.id)
+            throw error
+        }
     }
 
     /// Write a UTF-8 text file on a running sandbox (see `writeFile(_:path:data:)`).
@@ -438,16 +554,6 @@ public struct SandboxesAPI: Sendable {
 
     private func filesRequest(_ id: String, _ path: String, method: String) -> URLRequest {
         client.request("sandboxes/\(id)/files", method: method, query: [URLQueryItem(name: "path", value: path)])
-    }
-
-    /// `req` with query items, encoded as `request(_:method:query:)` does.
-    private func withQuery(_ req: URLRequest, _ query: [URLQueryItem]) -> URLRequest {
-        var req = req
-        if let url = req.url, var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
-            comps.queryItems = query
-            req.url = comps.url ?? url
-        }
-        return req
     }
 }
 

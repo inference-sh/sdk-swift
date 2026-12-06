@@ -1,5 +1,7 @@
 // Mirrors js/sdk-js/src/api/sandboxes.test.ts (SandboxesAPI), plus the
-// Sandbox handle (Sandbox.swift) and the held-problem check in send.
+// Sandbox handle (Sandbox.swift). Exec and file transfers start a run and
+// follow it; an API that still holds a transfer answers its finished result
+// (a file, no run), which is also covered.
 
 import XCTest
 #if canImport(FoundationNetworking)
@@ -22,6 +24,8 @@ final class SandboxesTests: XCTestCase {
     override func setUp() {
         super.setUp()
         Sandbox.pollInterval = 0.01
+        SandboxesAPI.pollFirst = 0.01
+        SandboxesAPI.pollMax = 0.01
     }
 
     private func client(_ replies: [StubProtocol.Response]) -> InferenceClient {
@@ -59,9 +63,13 @@ final class SandboxesTests: XCTestCase {
         return s + "}"
     }
 
-    private static func waited(_ run: String, stdout: String = "", stderr: String = "") -> StubProtocol.Response {
-        data(#"{"run":\#(run),"stdout":"\#(stdout)","stderr":"\#(stderr)"}"#)
+    /// One page of output: (stream, base64 data) chunks numbered from `from`.
+    private static func output(_ chunks: [(String, String)], from: Int = 1) -> StubProtocol.Response {
+        data("[" + chunks.enumerated().map { i, c in
+            #"{"seq":\#(from + i),"stream":"\#(c.0)","data":"\#(c.1)"}"#
+        }.joined(separator: ",") + "]")
     }
+    private static let noOutput = data("[]")
 
     private func url(_ i: Int) -> String { StubProtocol.recorded[i].request.url?.absoluteString ?? "" }
     private func method(_ i: Int) -> String { StubProtocol.recorded[i].request.httpMethod ?? "" }
@@ -116,28 +124,67 @@ final class SandboxesTests: XCTestCase {
         XCTAssertEqual(cred?["mode"] as? String, "ask")
     }
 
-    func testExecDispatchesOnTheRemoteAndWaits() async throws {
-        let c = client([Self.data(Self.sandbox()), Self.waited(Self.run("ex1", "exited", exitCode: 0), stdout: "hi\\n")])
+    func testExecStartsTheRunAndFollowsIt() async throws {
+        let c = client([Self.data(Self.sandbox()), Self.data(Self.run("ex1", "queued")),
+                        Self.data(Self.run("ex1", "running")), Self.data(Self.run("ex1", "exited", exitCode: 0, lastSeq: 2)),
+                        Self.data(Self.chunks)])
         let res = try await c.sandboxes.exec("sb1", "echo", SandboxExecOptions(args: ["hi"], timeoutMs: 5000, waitSeconds: 30))
         XCTAssertTrue(res.done)
         XCTAssertEqual(res.run.exitCode, 0)
         XCTAssertEqual(res.stdout, "hi\n")
-        XCTAssertEqual(url(1), "https://api.test/remotes/rm1/execs?wait=30")
+        XCTAssertEqual(res.stderr, "oops\n")
+        // No wait query: the API answers the run at once.
+        XCTAssertEqual(url(1), "https://api.test/remotes/rm1/execs")
         XCTAssertEqual(method(1), "POST")
         XCTAssertEqual(Set(body(1).keys), ["command", "args", "timeout_ms"])
         XCTAssertEqual(body(1)["command"] as? String, "echo")
         XCTAssertEqual(body(1)["args"] as? [String], ["hi"])
         XCTAssertEqual(body(1)["timeout_ms"] as? Int, 5000)
+        XCTAssertEqual(url(2), "https://api.test/execs/ex1")
+        XCTAssertEqual(url(3), "https://api.test/execs/ex1")
+        XCTAssertEqual(url(4), "https://api.test/execs/ex1/output?after_seq=0")
+        XCTAssertEqual(StubProtocol.recorded.count, 5, "a short page is the last")
     }
 
-    func testExecWaits60SecondsByDefault() async throws {
-        let c = client([Self.data(Self.sandbox()), Self.waited(Self.run("ex1", "running"))])
-        let res = try await c.sandboxes.exec("sb1", "sleep", SandboxExecOptions(args: ["999"]))
+    func testExecReturnsWhenTheWaitRunsOut() async throws {
+        var c = InferenceClient(baseURL: URL(string: "https://api.test")!, apiKey: "k")
+        c.transport = StubProtocol.start { req, _ in
+            switch req.url?.path ?? "" {
+            case "/sandboxes/sb1": return Self.data(Self.sandbox())
+            case "/execs/ex1/output": return Self.data(Self.chunks)
+            default: return Self.data(Self.run("ex1", "running"))
+            }
+        }
+        SandboxesAPI.pollMax = 0.1
+        let began = Date()
+        let res = try await c.sandboxes.exec("sb1", "sleep", SandboxExecOptions(args: ["999"], waitSeconds: 1))
         XCTAssertFalse(res.done)
-        XCTAssertEqual(url(1), "https://api.test/remotes/rm1/execs?wait=60")
+        XCTAssertEqual(res.stdout, "hi\n")
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(began), 0.9)
+        XCTAssertLessThan(Date().timeIntervalSince(began), 5)
+        XCTAssertFalse(StubProtocol.recorded.contains { $0.request.url?.query?.contains("wait") == true })
     }
 
-    // wait=0 answers the bare run, not a result; over 600 the API refuses.
+    func testExecPagesTheOutputAndKeepsTheLastMiB() async throws {
+        let kib = Data(repeating: UInt8(ascii: "a"), count: 1024).base64EncodedString()
+        let c = client([Self.data(Self.sandbox()), Self.data(Self.run("ex1", "exited", exitCode: 0)),
+                        Self.output(Array(repeating: ("stdout", kib), count: 2000)),
+                        Self.output([("stdout", "ZW5k")], from: 2001)])
+        let res = try await c.sandboxes.exec("sb1", "yes")
+        XCTAssertEqual(res.stdout.utf8.count, 1 << 20)
+        XCTAssertTrue(res.stdout.hasSuffix("aend"))
+        XCTAssertEqual(res.stderr, "")
+        XCTAssertEqual(url(2), "https://api.test/execs/ex1/output?after_seq=0")
+        XCTAssertEqual(url(3), "https://api.test/execs/ex1/output?after_seq=2000")
+    }
+
+    // A cut tail starts on a whole character.
+    func testOutputTailDropsASplitCharacter() async throws {
+        let c = client([Self.output([("stdout", "YcOpYg==")])])  // "aéb": 61 C3 A9 62
+        let out = try await c.sandboxes.output("ex1", keepLast: 2)
+        XCTAssertEqual(out["stdout"], Data("b".utf8))
+    }
+
     func testExecRefusesWaitSecondsBeforeAnyRequest() async throws {
         for wait in [0, 601, -1] {
             let c = client([])
@@ -147,37 +194,29 @@ final class SandboxesTests: XCTestCase {
         }
     }
 
-    // Past the heartbeat the API has sent 200; a failed wait is a problem body under it.
-    func testExecThrowsAProblemBodyUnderA200() async throws {
-        let c = client([Self.data(Self.sandbox()),
-                        .json(#"{"type":"https://inference.sh/problems/internal","title":"Internal","status":500,"detail":"Failed to wait for exec"}"#)])
-        let error = await assertThrows("HTTP 500: Failed to wait for exec") {
-            try await c.sandboxes.exec("sb1", "make", SandboxExecOptions(waitSeconds: 300))
-        }
-        guard case .http(500, _)? = error as? InferenceError else { return XCTFail("\(String(describing: error))") }
-    }
-
     func testExecKeepsTheRemoteId() async throws {
-        let c = client([Self.data(Self.sandbox()), Self.waited(Self.run("ex1", "exited")), Self.waited(Self.run("ex2", "killed"))])
+        let c = client([Self.data(Self.sandbox()), Self.data(Self.run("ex1", "exited")), Self.noOutput,
+                        Self.data(Self.run("ex2", "killed")), Self.noOutput])
         _ = try await c.sandboxes.exec("sb1", "true")
         let second = try await c.sandboxes.exec("sb1", "true")
         XCTAssertTrue(second.done)
-        XCTAssertEqual(StubProtocol.recorded.count, 3)
-        XCTAssertEqual(url(2), "https://api.test/remotes/rm1/execs?wait=60")
+        XCTAssertEqual(StubProtocol.recorded.count, 5)
+        XCTAssertEqual(url(3), "https://api.test/remotes/rm1/execs")
     }
 
     func testExecLooksTheRemoteUpAgainOn404And409() async throws {
         for status in [404, 409] {
             let c = client([
-                Self.data(Self.sandbox()), Self.waited(Self.run("ex1", "exited")),
+                Self.data(Self.sandbox()), Self.data(Self.run("ex1", "exited")), Self.noOutput,
                 .json(#"{"title":"gone","status":\#(status),"detail":"remote gone"}"#, status: status),
-                Self.data(Self.sandbox(remoteId: "rm2")), Self.waited(Self.run("ex2", "exited"), stdout: "ok"),
+                Self.data(Self.sandbox(remoteId: "rm2")), Self.data(Self.run("ex2", "exited")),
+                Self.output([("stdout", "b2s=")]),
             ])
             _ = try await c.sandboxes.exec("sb1", "true")
             let res = try await c.sandboxes.exec("sb1", "true")
             XCTAssertEqual(res.stdout, "ok")
-            XCTAssertEqual(url(3), "https://api.test/sandboxes/sb1")
-            XCTAssertEqual(url(4), "https://api.test/remotes/rm2/execs?wait=60")
+            XCTAssertEqual(url(4), "https://api.test/sandboxes/sb1")
+            XCTAssertEqual(url(5), "https://api.test/remotes/rm2/execs")
         }
     }
 
@@ -202,7 +241,25 @@ final class SandboxesTests: XCTestCase {
         XCTAssertTrue(url(0).contains("a%20b"), url(0))
     }
 
-    func testReadFileExportsDownloadsAndDeletesTheStorageCopy() async throws {
+    func testReadFileFollowsTheExportThenDownloadsAndDeletesTheStorageCopy() async throws {
+        let bytes = Data([0, 255, 10, 128])
+        let c = client([
+            Self.data(#"{"path":"/bin/x","file":\#(Self.file("f1", size: 4)),"download_url":"https://store.test/f1?sig=1","run":\#(Self.run("ex1", "running"))}"#),
+            Self.data(Self.run("ex1", "running")),
+            Self.data(Self.run("ex1", "exited", exitCode: 0)),
+            StubProtocol.Response(status: 200, headers: [:], body: bytes),
+            Self.null,
+        ])
+        let got = try await c.sandboxes.readFile("sb1", path: "/bin/x")
+        XCTAssertEqual(got, bytes)
+        let calls = StubProtocol.recorded.map { "\($0.request.httpMethod ?? "") \($0.path)" }
+        XCTAssertEqual(calls, ["POST /sandboxes/sb1/files/export", "GET /execs/ex1", "GET /execs/ex1",
+                               "GET /f1", "DELETE /files/f1"])
+    }
+
+    // An API that holds the export answers its finished result: no run.
+    // So does an empty file's export.
+    func testReadFileFromAHeldExport() async throws {
         let bytes = Data([0, 255, 10, 128])
         let c = client([
             Self.data(#"{"path":"/bin/x","file":\#(Self.file("f1", size: 4)),"download_url":"https://store.test/f1?sig=1"}"#),
@@ -234,12 +291,78 @@ final class SandboxesTests: XCTestCase {
         _ = await assertThrows("no such path") { try await c.sandboxes.readFile("sb1", path: "/nope") }
     }
 
-    func testAnExportThatFailedAfterThe200Throws() async throws {
-        let c = client([.json(#"{"type":"about:blank","title":"Conflict","status":409,"detail":"/a changed size during the transfer; try again"}"#)])
-        _ = await assertThrows("changed size") { try await c.sandboxes.exportFile("sb1", path: "/a") }
+    // A held export that failed after its 200: the body is no transfer.
+    func testAnAnswerWithNeitherRunNorFileThrows() async throws {
+        var c = client([.json(#"{"type":"about:blank","title":"Conflict","status":409,"detail":"/a changed size during the transfer; try again"}"#)])
+        var error = await assertThrows("changed size") { try await c.sandboxes.exportFile("sb1", path: "/a") }
+        XCTAssertTrue(error is SandboxError, "\(String(describing: error))")
+        c = client([Self.data(#"{"path":"/a"}"#)])
+        error = await assertThrows("exporting /a failed") { try await c.sandboxes.exportFile("sb1", path: "/a") }
+        XCTAssertTrue(error is SandboxError, "\(String(describing: error))")
     }
 
-    func testWriteFileUploadsImportsAndDeletesTheStorageCopy() async throws {
+    func testAFailedExportRunThrowsItsStderr() async throws {
+        let c = client([
+            Self.data(#"{"path":"/a","file":\#(Self.file("f1")),"download_url":"https://store.test/f1","run":\#(Self.run("ex1", "running"))}"#),
+            Self.data(Self.run("ex1", "exited", exitCode: 3, lastSeq: 1)),
+            Self.output([("stderr", "bm8gc3VjaCBmaWxlOiAvYQo=")]),
+            Self.null,
+        ])
+        let error = await assertThrows("exporting /a failed: the transfer exited with code 3: no such file: /a") {
+            try await c.sandboxes.readFile("sb1", path: "/a")
+        }
+        XCTAssertTrue(error is SandboxError, "\(String(describing: error))")
+        let calls = StubProtocol.recorded.map { "\($0.request.httpMethod ?? "") \($0.path)" }
+        XCTAssertEqual(calls, ["POST /sandboxes/sb1/files/export", "GET /execs/ex1", "GET /execs/ex1/output", "DELETE /files/f1"])
+    }
+
+    // The storage copy is deleted only once the import's run has ended.
+    func testWriteFileFollowsTheImportThenDeletesTheStorageCopy() async throws {
+        let c = client([
+            Self.data("[\(Self.file("f9"))]"),
+            StubProtocol.Response(status: 200, headers: [:], body: Data()),
+            Self.data(#"{"path":"/tmp/a","file":\#(Self.file("f9")),"run":\#(Self.run("ex1", "queued"))}"#),
+            Self.data(Self.run("ex1", "running")),
+            Self.data(Self.run("ex1", "exited", exitCode: 0)),
+            Self.null,
+        ])
+        let t = try await c.sandboxes.writeFile("sb1", path: "/tmp/a", data: Data([1, 2, 3]))
+        XCTAssertEqual(t.run?.status, .exited)
+        let calls = StubProtocol.recorded.map { "\($0.request.httpMethod ?? "") \($0.path)" }
+        XCTAssertEqual(calls, ["POST /files", "PUT /put/f9", "POST /sandboxes/sb1/files/import",
+                               "GET /execs/ex1", "GET /execs/ex1", "DELETE /files/f9"])
+    }
+
+    func testAFailedImportRunThrowsAndDeletesTheStorageCopy() async throws {
+        let c = client([
+            Self.data("[\(Self.file("f9"))]"),
+            StubProtocol.Response(status: 200, headers: [:], body: Data()),
+            Self.data(#"{"path":"/tmp/a","file":\#(Self.file("f9")),"run":\#(Self.run("ex1", "killed"))}"#),
+            Self.noOutput,
+            Self.null,
+        ])
+        _ = await assertThrows("importing /tmp/a failed: the transfer was killed") {
+            try await c.sandboxes.writeFile("sb1", path: "/tmp/a", text: "hi")
+        }
+        XCTAssertEqual(url(4), "https://api.test/files/f9")
+        XCTAssertEqual(method(4), "DELETE")
+    }
+
+    // The box may still be reading the copy: it is kept.
+    func testAnImportThatCannotBeFollowedKeepsTheStorageCopy() async throws {
+        let c = client([
+            Self.data("[\(Self.file("f9"))]"),
+            StubProtocol.Response(status: 200, headers: [:], body: Data()),
+            Self.data(#"{"path":"/tmp/a","file":\#(Self.file("f9")),"run":\#(Self.run("ex1", "running"))}"#),
+            .json(#"{"title":"Internal","status":500,"detail":"db down"}"#, status: 500),
+        ])
+        _ = await assertThrows("db down") { try await c.sandboxes.writeFile("sb1", path: "/tmp/a", text: "hi") }
+        XCTAssertEqual(StubProtocol.recorded.count, 4)
+        XCTAssertFalse(StubProtocol.recorded.contains { $0.request.httpMethod == "DELETE" })
+    }
+
+    // An API that holds the import answers its finished result: no run.
+    func testWriteFileToAHeldImport() async throws {
         let c = client([
             Self.data("[\(Self.file("f9"))]"),
             StubProtocol.Response(status: 200, headers: [:], body: Data()),
@@ -315,17 +438,6 @@ final class SandboxesTests: XCTestCase {
         XCTAssertEqual(url(0), "https://api.test/sandboxes/limits")
     }
 
-    // MARK: Held problems (js http/client.test.ts)
-
-    func testProblemStatus() {
-        func status(_ json: String) -> Int? { InferenceClient.problemStatus(Data(json.utf8)) }
-        XCTAssertEqual(status(#"{"type":"about:blank","title":"Conflict","status":409,"detail":"changed size"}"#), 409)
-        XCTAssertNil(status(#"{"status":"running","title":"x"}"#))
-        XCTAssertNil(status(#"{"status":200,"title":"x"}"#))
-        XCTAssertNil(status(#"{"status":500}"#))
-        XCTAssertNil(status(#"{"data":{"status":500,"title":"x"}}"#))
-    }
-
     // MARK: Sandbox handle (js sandbox.test.ts)
 
     private static let chunks = #"[{"seq":1,"stream":"stdout","data":"aGkK"},{"seq":2,"stream":"stderr","data":"b29wcwo="}]"#
@@ -334,7 +446,8 @@ final class SandboxesTests: XCTestCase {
         let c = client([
             Self.data(Self.sandbox(status: "pending", remoteId: nil)),    // POST /sandboxes
             Self.data(Self.sandbox(status: "running", remoteId: "rm1")),  // ready() reads it again
-            Self.waited(Self.run("ex1", "exited", exitCode: 0), stdout: "2\\n"),
+            Self.data(Self.run("ex1", "exited", exitCode: 0)),
+            Self.output([("stdout", "Mgo=")]),
         ])
         let sb = try await c.sandboxes.create(name: "build", vcpus: 2)
         XCTAssertEqual(sb.id, "sb1")
@@ -347,7 +460,7 @@ final class SandboxesTests: XCTestCase {
         XCTAssertEqual(r.stdout, "2\n")
         XCTAssertNoThrow(try r.check())
         // The handle hands its remote to the exec: no lookup.
-        XCTAssertEqual(url(2), "https://api.test/remotes/rm1/execs?wait=60")
+        XCTAssertEqual(url(2), "https://api.test/remotes/rm1/execs")
         XCTAssertEqual(Set(body(2).keys), ["command", "args", "env", "timeout_ms"])
         XCTAssertEqual(body(2)["command"] as? String, "sh")
         XCTAssertEqual(body(2)["args"] as? [String], ["-c", "echo $((1+1))"])
@@ -381,7 +494,8 @@ final class SandboxesTests: XCTestCase {
     }
 
     func testCheckThrowsCommandErrorWithTheResult() async throws {
-        let c = client([Self.data(Self.sandbox()), Self.waited(Self.run("ex1", "exited", exitCode: 2), stderr: "boom")])
+        let c = client([Self.data(Self.sandbox()), Self.data(Self.run("ex1", "exited", exitCode: 2)),
+                        Self.output([("stderr", "Ym9vbQ==")])])
         let sb = try await c.sandboxes.sandbox("sb1")
         let r = try await sb.run(["false"])
         XCTAssertFalse(r.ok)
@@ -400,12 +514,31 @@ final class SandboxesTests: XCTestCase {
             Self.data(Self.sandbox()),
             .json(#"{"type":"https://inference.sh/problems/remote_offline","title":"Conflict","status":409,"detail":"the remote is not connected"}"#, status: 409),
             Self.data(Self.sandbox()),
-            Self.waited(Self.run("ex1", "exited", exitCode: 0)),
+            Self.data(Self.run("ex1", "exited", exitCode: 0)),
+            Self.noOutput,
         ])
         let sb = try await c.sandboxes.sandbox("sb1")
         let r = try await sb.run("true")
         XCTAssertTrue(r.ok)
-        XCTAssertEqual(url(3), "https://api.test/remotes/rm1/execs?wait=60")
+        XCTAssertEqual(url(3), "https://api.test/remotes/rm1/execs")
+    }
+
+    func testRunFollowsTheRunUntilItEnds() async throws {
+        let c = client([
+            Self.data(Self.sandbox()),
+            Self.data(Self.run("ex1", "pending")),
+            Self.data(Self.run("ex1", "running")),
+            Self.data(Self.run("ex1", "exited", exitCode: 0, lastSeq: 2)),
+            Self.data(Self.chunks),
+        ])
+        let sb = try await c.sandboxes.sandbox("sb1")
+        let r = try await sb.run("echo hi; echo oops >&2")
+        XCTAssertTrue(r.ok)
+        XCTAssertEqual(r.stdout, "hi\n")
+        XCTAssertEqual(r.stderr, "oops\n")
+        let calls = StubProtocol.recorded.map { "\($0.request.httpMethod ?? "") \($0.path)" }
+        XCTAssertEqual(calls, ["GET /sandboxes/sb1", "POST /remotes/rm1/execs", "GET /execs/ex1",
+                               "GET /execs/ex1", "GET /execs/ex1/output"])
     }
 
     func testGetFallsBackToTheNameThenTheRemoteId() async throws {
@@ -451,10 +584,10 @@ final class SandboxesTests: XCTestCase {
 
     // Storage takes no empty upload: the empty file is made on the box.
     func testAnEmptyWriteGoesThroughACommand() async throws {
-        let c = client([Self.data(Self.sandbox()), Self.waited(Self.run("ex1", "exited", exitCode: 0))])
+        let c = client([Self.data(Self.sandbox()), Self.data(Self.run("ex1", "exited", exitCode: 0)), Self.noOutput])
         let sb = try await c.sandboxes.sandbox("sb1")
         try await sb.files.write("/tmp/dir/empty", "")
-        XCTAssertEqual(StubProtocol.recorded.count, 2)
+        XCTAssertEqual(StubProtocol.recorded.count, 3)
         XCTAssertEqual(body(1)["command"] as? String, "sh")
         XCTAssertEqual(body(1)["args"] as? [String], ["-c", #"mkdir -p "$(dirname "$1")" && : > "$1""#, "sh", "/tmp/dir/empty"])
     }
