@@ -7474,6 +7474,13 @@ public struct EgressGrantSource: RawRepresentable, Codable, Hashable, Sendable {
     public static let ownerApproval = EgressGrantSource(rawValue: "owner_approval")
     public static let connectedOffer = EgressGrantSource(rawValue: "connected_offer")
     public static let reconnect = EgressGrantSource(rawValue: "reconnect")
+    /// EgressGrantSourceOwnerAdded: the owner added the login to a sandbox
+    /// made already (POST /sandboxes/{id}/grants).
+    public static let ownerAdded = EgressGrantSource(rawValue: "owner_added")
+    /// EgressGrantSourceBoxRequest: the sandbox's box asked its owner for
+    /// the login (POST /sandboxes/{id}/grants/requests); allowed only once
+    /// the owner approves.
+    public static let boxRequest = EgressGrantSource(rawValue: "box_request")
 }
 
 /// EgressGrantReason is why a grant was declined or ended.
@@ -7518,6 +7525,9 @@ public struct EgressGrantDTO: Codable, Sendable {
     public var host: String?
     /// Reason is why it was declined or ended.
     public var reason: EgressGrantReason?
+    /// InterruptID is the open ask while asked: the interrupt its owner
+    /// answers (POST /interrupts/{id}/resolve).
+    public var interruptId: String?
     public var createdAt: String
     public var updatedAt: String
     public var endedAt: String?
@@ -7534,6 +7544,7 @@ public struct EgressGrantDTO: Codable, Sendable {
         credentialId: String? = nil,
         host: String? = nil,
         reason: EgressGrantReason? = nil,
+        interruptId: String? = nil,
         createdAt: String = "",
         updatedAt: String = "",
         endedAt: String? = nil
@@ -7549,6 +7560,7 @@ public struct EgressGrantDTO: Codable, Sendable {
         self.credentialId = credentialId
         self.host = host
         self.reason = reason
+        self.interruptId = interruptId
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.endedAt = endedAt
@@ -7566,6 +7578,7 @@ public struct EgressGrantDTO: Codable, Sendable {
         case credentialId = "credential_id"
         case host = "host"
         case reason = "reason"
+        case interruptId = "interrupt_id"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
         case endedAt = "ended_at"
@@ -8288,6 +8301,12 @@ public struct EngineCapability: RawRepresentable, Codable, Hashable, Sendable {
     /// sent none (EngineCapabilities.Takes), and a task that may get one
     /// requires it.
     public static let egressHostAny = EngineCapability(rawValue: "egress_host_any")
+    /// EngineCapabilityEgressGrantPush: the engine takes egress_grant
+    /// (WsEgressGrantPayload): pending bindings added to a running
+    /// sandbox's box at once, as a lookup answer's are, its lookup memo for
+    /// their hosts forgotten. Any other engine gets them at the box's next
+    /// lookup or start.
+    public static let egressGrantPush = EngineCapability(rawValue: "egress_grant_push")
 }
 
 /// EngineCapabilities is a set of capabilities, kept as a list. Nil and
@@ -14459,11 +14478,15 @@ public struct RequirementType: RawRepresentable, Codable, Hashable, Sendable {
     /// RequirementTypeVariable: an environment variable the app declares
     /// under vars: that the team has not set and the app gives no default.
     public static let variable = RequirementType(rawValue: "variable")
+    /// RequirementTypeNotGranted: asked with a sandbox's own token, the
+    /// sandbox's owner has the login but has not added it to this sandbox
+    /// (its egress grants). The box asks for it (SetupActionRequestGrant).
+    public static let notGranted = RequirementType(rawValue: "not_granted")
 }
 
 /// RequirementError represents a single missing requirement with actionable info
 public struct RequirementError: Codable, Sendable {
-    /// "secret" | "credential" | "scope"
+    /// "secret" | "credential" | "scope" | "variable" | "not_granted"
     public var type: RequirementType
     /// The requirement key that's missing
     public var key: String
@@ -14502,6 +14525,10 @@ public struct SetupActionType: RawRepresentable, Codable, Hashable, Sendable {
     /// SetupActionAddVariable: set the team's variable RequirementError.Key
     /// (PUT /variables/{key}).
     public static let setupActionAddVariable = SetupActionType(rawValue: "add_variable")
+    /// SetupActionRequestGrant: ask the sandbox's owner to add Provider's
+    /// login to the sandbox (POST /sandboxes/{id}/grants/requests; belt
+    /// sandbox credentials request <provider>).
+    public static let setupActionRequestGrant = SetupActionType(rawValue: "request_grant")
 }
 
 /// SetupAction provides actionable info for resolving a missing requirement
@@ -23111,6 +23138,7 @@ public struct InterruptResourceType: RawRepresentable, Codable, Hashable, Sendab
 
     public static let interruptResourceTurn = InterruptResourceType(rawValue: "turn")
     public static let interruptResourceSecretSend = InterruptResourceType(rawValue: "secret_send")
+    public static let interruptResourceSandboxLogin = InterruptResourceType(rawValue: "sandbox_login")
     public static let interruptResourceToolInvocation = InterruptResourceType(rawValue: "tool_invocation")
     public static let interruptResourceHookEvent = InterruptResourceType(rawValue: "hook_event")
 }
