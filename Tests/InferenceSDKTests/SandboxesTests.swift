@@ -438,6 +438,33 @@ final class SandboxesTests: XCTestCase {
         XCTAssertEqual(url(0), "https://api.test/sandboxes/limits")
     }
 
+    static func grant(provider: String = "github-app", state: String = "allowed", interruptId: String? = nil) -> String {
+        """
+        {"id":"g1","scope":"sandbox","scope_id":"sb1","provider":"\(provider)","mode":"auto","state":"\(state)",
+         "source":"owner_added","created_at":"x","updated_at":"x"\(interruptId.map { #","interrupt_id":"\#($0)""# } ?? "")}
+        """
+    }
+
+    func testGrants() async throws {
+        let c = client([Self.data("[\(Self.grant())]"), Self.data("[\(Self.grant())]"),
+                        Self.data(Self.grant(state: "revoked")),
+                        Self.data(Self.grant(provider: "gcp", state: "asked", interruptId: "int1"))])
+        let listed = try await c.sandboxes.listGrants("sb1")
+        XCTAssertEqual(listed.first?.provider, "github-app")
+        _ = try await c.sandboxes.addGrants("sb1", [SandboxCredential(slug: "github-app", mode: .sandboxCredentialAsk)])
+        let revoked = try await c.sandboxes.revokeGrant("sb1", provider: "github-app")
+        XCTAssertEqual(revoked.state.rawValue, "revoked")
+        let asked = try await c.sandboxes.requestGrant("sb1", provider: "gcp")
+        XCTAssertEqual(asked.interruptId, "int1")
+        let calls = StubProtocol.recorded.map { "\($0.request.httpMethod ?? "") \($0.path)" }
+        XCTAssertEqual(calls, ["GET /sandboxes/sb1/grants", "POST /sandboxes/sb1/grants",
+                               "DELETE /sandboxes/sb1/grants/github-app", "POST /sandboxes/sb1/grants/requests"])
+        let cred = (body(1)["credentials"] as? [[String: Any]])?.first
+        XCTAssertEqual(cred?["slug"] as? String, "github-app")
+        XCTAssertEqual(cred?["mode"] as? String, "ask")
+        XCTAssertEqual(body(3)["provider"] as? String, "gcp")
+    }
+
     // MARK: Sandbox handle (js sandbox.test.ts)
 
     private static let chunks = #"[{"seq":1,"stream":"stdout","data":"aGkK"},{"seq":2,"stream":"stderr","data":"b29wcwo="}]"#
@@ -580,6 +607,35 @@ final class SandboxesTests: XCTestCase {
         let calls = StubProtocol.recorded.map { "\($0.request.httpMethod ?? "") \($0.path)" }
         XCTAssertEqual(calls, ["GET /sandboxes/sb1", "POST /files", "PUT /put/f9", "POST /sandboxes/sb1/files/import",
                                "DELETE /files/f9", "GET /sandboxes/sb1/files", "POST /sandboxes/sb1/stop"])
+    }
+
+    func testCredentialsOnTheHandle() async throws {
+        let c = client([Self.data(Self.sandbox()), Self.data("[\(Self.grant())]"), Self.data("[\(Self.grant())]"),
+                        Self.data(Self.grant(state: "revoked")),
+                        Self.data(Self.grant(provider: "gcp", state: "asked", interruptId: "int1"))])
+        let sb = try await c.sandboxes.sandbox("sb1")
+        let listed = try await sb.credentials.list()
+        XCTAssertEqual(listed.count, 1)
+        try await sb.credentials.add("github-app", "gcp", mode: .sandboxCredentialAsk)
+        try await sb.credentials.revoke("github-app")
+        let asked = try await sb.credentials.request("gcp")
+        XCTAssertEqual(asked.interruptId, "int1")
+        let calls = StubProtocol.recorded.map { "\($0.request.httpMethod ?? "") \($0.path)" }
+        XCTAssertEqual(calls, ["GET /sandboxes/sb1", "GET /sandboxes/sb1/grants", "POST /sandboxes/sb1/grants",
+                               "DELETE /sandboxes/sb1/grants/github-app", "POST /sandboxes/sb1/grants/requests"])
+        let creds = body(2)["credentials"] as? [[String: Any]]
+        XCTAssertEqual(creds?.map { $0["slug"] as? String }, ["github-app", "gcp"])
+        XCTAssertEqual(creds?.map { $0["mode"] as? String }, ["ask", "ask"])
+    }
+
+    func testCredentialsAddNothingAndARefusal() async throws {
+        let c = client([Self.data(Self.sandbox()), .json(#"{"error":{"code":"forbidden","message":"only the owner adds logins"}}"#, status: 403)])
+        let sb = try await c.sandboxes.sandbox("sb1")
+        let none = await assertThrows("add needs a login") { try await sb.credentials.add([]) }
+        XCTAssertTrue(none is SandboxError)
+        XCTAssertEqual(StubProtocol.recorded.count, 1)
+        let refused = await assertThrows("adding logins") { try await sb.credentials.add("gcp") }
+        XCTAssertEqual((refused as? SandboxError)?.statusCode, 403)
     }
 
     // Storage takes no empty upload: the empty file is made on the box.

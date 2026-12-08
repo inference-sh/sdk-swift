@@ -547,6 +547,41 @@ public struct SandboxesAPI: Sendable {
         try await writeFile(id, path: path, data: Data(text.utf8))
     }
 
+    // MARK: Logins (egress grants)
+
+    /// GET /sandboxes/{id}/grants: the sandbox's logins, each provider with
+    /// its mode and state. An asked grant carries `interruptId`, the owner's
+    /// open ask.
+    public func listGrants(_ id: String) async throws -> [EgressGrantDTO] {
+        let grants: [EgressGrantDTO]? = try await client.decode(client.send(client.request("sandboxes/\(id)/grants", method: "GET")))
+        return grants ?? []
+    }
+
+    /// POST /sandboxes/{id}/grants: add logins to a sandbox made already, in
+    /// the shape create takes. Owner only. A running box gets them without a
+    /// restart. Returns the sandbox's grants of them.
+    public func addGrants(_ id: String, _ credentials: [SandboxCredential]) async throws -> [EgressGrantDTO] {
+        let grants: [EgressGrantDTO]? = try await client.decode(client.send(
+            client.request("sandboxes/\(id)/grants", body: AddSandboxGrantsBody(credentials: credentials))))
+        return grants ?? []
+    }
+
+    /// DELETE /sandboxes/{id}/grants/{provider}: take a provider's login (its
+    /// slug) away from a sandbox. Owner only. Returns the ended grant.
+    public func revokeGrant(_ id: String, provider: String) async throws -> EgressGrantDTO {
+        try await client.decode(client.send(client.request("sandboxes/\(id)/grants/\(provider)", method: "DELETE")))
+    }
+
+    /// POST /sandboxes/{id}/grants/requests: ask the sandbox's owner for a
+    /// provider's login. Only with the sandbox's own token (from inside the
+    /// box); it never grants. Returns the grant: allowed when the box has
+    /// the login already, asked (with `interruptId`) while the owner decides.
+    /// Asking again while an ask is open returns the same one.
+    public func requestGrant(_ id: String, provider: String) async throws -> EgressGrantDTO {
+        try await client.decode(client.send(
+            client.request("sandboxes/\(id)/grants/requests", body: SandboxGrantRequestBody(provider: provider))))
+    }
+
     /// GET /sandboxes/limits: what the team may run now, and the sizes one sandbox may ask for.
     public func limits() async throws -> SandboxLimitsDTO {
         try await client.decode(client.send(client.request("sandboxes/limits", method: "GET")))
@@ -555,6 +590,16 @@ public struct SandboxesAPI: Sendable {
     private func filesRequest(_ id: String, _ path: String, method: String) -> URLRequest {
         client.request("sandboxes/\(id)/files", method: method, query: [URLQueryItem(name: "path", value: path)])
     }
+}
+
+// TODO(models): the generated AddSandboxGrantsRequest and
+// SandboxGrantRequestBody once the models release exports them to the SDKs.
+struct AddSandboxGrantsBody: Encodable {
+    let credentials: [SandboxCredential]
+}
+
+struct SandboxGrantRequestBody: Encodable {
+    let provider: String
 }
 
 public extension InferenceClient {

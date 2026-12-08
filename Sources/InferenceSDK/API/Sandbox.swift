@@ -235,6 +235,48 @@ public struct SandboxFiles: Sendable {
     }
 }
 
+/// The sandbox's logins (its egress grants). The owner adds and revokes
+/// them; the box itself can only ask for one (`request`). None of these
+/// wait for the sandbox to run.
+public struct SandboxCredentials: Sendable {
+    let sandbox: Sandbox
+
+    /// Every grant: provider, mode, state; an asked one carries `interruptId`.
+    public func list() async throws -> [EgressGrantDTO] {
+        try await call("listing logins") { try await sandbox.api.listGrants(sandbox.id) }
+    }
+
+    /// Add logins, in the shape create takes (`SandboxCredential(slug:mode:)`;
+    /// `.sandboxCredentialAsk` gives it on first use, once approved). A
+    /// running box gets them without a restart. Owner only.
+    @discardableResult
+    public func add(_ credentials: [SandboxCredential]) async throws -> [EgressGrantDTO] {
+        guard !credentials.isEmpty else {
+            throw SandboxError("add needs a login: a provider slug or SandboxCredential(slug:mode:)")
+        }
+        return try await call("adding logins") { try await sandbox.api.addGrants(sandbox.id, credentials) }
+    }
+
+    /// Add providers' logins by slug, all with `mode` (default auto).
+    @discardableResult
+    public func add(_ slugs: String..., mode: SandboxCredentialMode? = nil) async throws -> [EgressGrantDTO] {
+        try await add(slugs.map { SandboxCredential(slug: $0, mode: mode) })
+    }
+
+    /// Take a provider's login away from the sandbox. Owner only.
+    @discardableResult
+    public func revoke(_ provider: String) async throws -> EgressGrantDTO {
+        try await call("revoking \(provider)") { try await sandbox.api.revokeGrant(sandbox.id, provider: provider) }
+    }
+
+    /// Ask the owner for a provider's login. Works only with the sandbox's
+    /// own token (inside the box); it never grants. The answer is asked (with
+    /// `interruptId`) while the owner decides, allowed if the box has it.
+    public func request(_ provider: String) async throws -> EgressGrantDTO {
+        try await call("requesting \(provider)") { try await sandbox.api.requestGrant(sandbox.id, provider: provider) }
+    }
+}
+
 /// A sandbox: a box on our engines you run commands on. Make one with
 /// `client.sandboxes.create` (or `Sandbox.create`), find one with
 /// `Sandbox.get` or `Sandbox.list`. Without a client these use
@@ -277,6 +319,9 @@ public final class Sandbox: @unchecked Sendable {
 
     /// Files on the sandbox.
     public var files: SandboxFiles { SandboxFiles(sandbox: self) }
+
+    /// The sandbox's logins: list, add, revoke, request.
+    public var credentials: SandboxCredentials { SandboxCredentials(sandbox: self) }
 
     // MARK: Finding one
 
