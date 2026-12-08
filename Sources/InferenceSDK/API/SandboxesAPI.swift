@@ -562,7 +562,7 @@ public struct SandboxesAPI: Sendable {
     /// restart. Returns the sandbox's grants of them.
     public func addGrants(_ id: String, _ credentials: [SandboxCredential]) async throws -> [EgressGrantDTO] {
         let grants: [EgressGrantDTO]? = try await client.decode(client.send(
-            client.request("sandboxes/\(id)/grants", body: AddSandboxGrantsBody(credentials: credentials))))
+            client.request("sandboxes/\(id)/grants", body: AddSandboxGrantsRequest(credentials: credentials))))
         return grants ?? []
     }
 
@@ -590,16 +590,6 @@ public struct SandboxesAPI: Sendable {
     private func filesRequest(_ id: String, _ path: String, method: String) -> URLRequest {
         client.request("sandboxes/\(id)/files", method: method, query: [URLQueryItem(name: "path", value: path)])
     }
-}
-
-// TODO(models): the generated AddSandboxGrantsRequest and
-// SandboxGrantRequestBody once the models release exports them to the SDKs.
-struct AddSandboxGrantsBody: Encodable {
-    let credentials: [SandboxCredential]
-}
-
-struct SandboxGrantRequestBody: Encodable {
-    let provider: String
 }
 
 public extension InferenceClient {
