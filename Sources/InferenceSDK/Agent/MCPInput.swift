@@ -64,14 +64,52 @@ public extension ToolInvocationDTO {
     var mcpInputState: MCPInputState? { MCPInputState(data: data) }
 }
 
-/// One property of a form-mode `requestedSchema` (MCP restricts these to flat primitives).
+/// One property of a form-mode `requestedSchema`. MCP restricts these to flat
+/// primitives, single-select strings (enum or oneOf) and, since 2025-11-25,
+/// multi-select arrays whose items are an enum or anyOf.
 public struct ElicitPropertySchema: Codable, Sendable, Equatable {
+    /// A choice of a single- or multi-select property (js ElicitChoice).
     public struct Option: Codable, Sendable, Equatable {
         public var const: String
         public var title: String?
+        /// Not in MCP's schema; agents' questions carry one per choice.
+        public var description: String?
+
+        public init(const: String, title: String? = nil, description: String? = nil) {
+            self.const = const
+            self.title = title
+            self.description = description
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            const = try c.decode(String.self, forKey: .const)
+            title = c.lenient(String.self, .title)
+            description = c.lenient(String.self, .description)
+        }
     }
 
-    /// "string", "number", "integer" or "boolean".
+    /// A multi-select's choices (type array).
+    public struct Items: Codable, Sendable, Equatable {
+        public var type: String?
+        public var `enum`: [String]?
+        public var anyOf: [Option]?
+
+        public init(type: String? = nil, enum: [String]? = nil, anyOf: [Option]? = nil) {
+            self.type = type
+            self.enum = `enum`
+            self.anyOf = anyOf
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            type = c.lenient(String.self, .type)
+            `enum` = c.lenient([JSONValue].self, .enum)?.compactMap(\.stringValue)
+            anyOf = c.lenient([Lenient<Option>].self, .anyOf)?.compactMap(\.value)
+        }
+    }
+
+    /// "string", "number", "integer", "boolean" or "array".
     public var type: String?
     public var title: String?
     public var description: String?
@@ -85,11 +123,36 @@ public struct ElicitPropertySchema: Codable, Sendable, Equatable {
     public var `enum`: [String]?
     public var enumNames: [String]?
     public var oneOf: [Option]?
+    /// A multi-select's choices (type array).
+    public var items: Items?
+    public var minItems: Int?
+    public var maxItems: Int?
+
+    public init(type: String? = nil, title: String? = nil, description: String? = nil, default: JSONValue? = nil,
+                format: String? = nil, minLength: Int? = nil, maxLength: Int? = nil,
+                minimum: Double? = nil, maximum: Double? = nil, enum: [String]? = nil, enumNames: [String]? = nil,
+                oneOf: [Option]? = nil, items: Items? = nil, minItems: Int? = nil, maxItems: Int? = nil) {
+        self.type = type
+        self.title = title
+        self.description = description
+        self.default = `default`
+        self.format = format
+        self.minLength = minLength
+        self.maxLength = maxLength
+        self.minimum = minimum
+        self.maximum = maximum
+        self.enum = `enum`
+        self.enumNames = enumNames
+        self.oneOf = oneOf
+        self.items = items
+        self.minItems = minItems
+        self.maxItems = maxItems
+    }
 }
 
 // The schema decoders are lenient: a field of an unexpected type reads as nil
 // (and a property or option that is not an object is skipped) so one stray
-// field never hides the request. sdk-js passes params through untyped.
+// field never hides the request. sdk-js cleans the same way (cleanProperty).
 public extension ElicitPropertySchema {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -106,6 +169,9 @@ public extension ElicitPropertySchema {
         `enum` = c.lenient([JSONValue].self, .enum)?.compactMap(\.stringValue)
         enumNames = c.lenient([JSONValue].self, .enumNames)?.compactMap(\.stringValue)
         oneOf = c.lenient([Lenient<Option>].self, .oneOf)?.compactMap(\.value)
+        items = c.lenient(Items.self, .items)
+        minItems = c.lenient(Int.self, .minItems)
+        maxItems = c.lenient(Int.self, .maxItems)
     }
 }
 

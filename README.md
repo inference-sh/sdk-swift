@@ -606,7 +606,9 @@ try await client.knowledge.delete(entry.id)
 | --- | --- |
 | `client.tasks` | `run`, `watch`, `create`, `get`, `list`, `cancel`, `delete`, logs, timings, telemetry, visibility |
 | `client.agents` | `list`, `get`, `getByName`, create, update, versions, duplicate, visibility, A2A card, run interrupts |
-| `client.chats` | `list`, `get`, `update`, `delete`, `getStatus`, `stop`, `cancelMessage`, `stream` |
+| `client.chats` | `list`, `get`, `update`, `setProject`, `delete`, `getStatus`, `stop`, `cancelMessage`, `stream` |
+| `client.projects` | `list`, `get`, `create`, `update`, `delete` |
+| `client.pins` | `get`, `pin`, `unpin`, `order` (the person's pins per kind; not in sdk-js) |
 | `client.apps` | `list`, `get`, `getByName`, create, update, versions, visibility, licenses |
 | `client.files` | `upload`, `list`, `get`, `delete` |
 | `client.sandboxes`, `Sandbox` | `create`, `run`, `spawn`, `files`, `credentials`, `withSandbox`, `start`, `stop`, `delete`; id-based `exec`, files, grants, `limits` |
