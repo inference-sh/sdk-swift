@@ -1,15 +1,19 @@
 // Chat rows the model did not write. Mirrors the predicates of
-// js/common-js src/components/infsh/agent/system-message.tsx (the web chat's
+// js/app packages/ui src/agent/system-message.tsx (the web chat's
 // SystemMessage), so every client classifies messages the same way.
 //
 // What the api stores (go/api origin/dev):
 // - injection: context a hook added to the prompt, one text block
 //   (domain/hook/service.go). The model sees it folded into the user turn as
 //   a <system-reminder>; the chat shows it as "context added".
-// - event: a hook ran, an `event` block with `event.hook` (ChatHookEvent) and
-//   a "hook {event}: {handler}" text. Display only: BuildContext skips it.
-// - compaction: earlier turns replaced by a summary, one text block opening
-//   with "[Earlier conversation compacted]" (domain/chatmessage/compaction.go).
+// - event: display only (BuildContext skips it), an `event` block whose type
+//   says what happened: a hook ran (`event.hook`), a run failed (the text is
+//   its error), a run ended (`event.run`; the text says why when its last
+//   turn had no reply), or background work ended (`event.background`).
+// - compaction: earlier turns replaced by a summary. Pending while the model
+//   writes it; ready with one text block opening with "[Earlier conversation
+//   compacted]"; failed with "Compaction failed: {reason}"
+//   (domain/chatmessage/compaction.go). `compaction_meta` says what it retired.
 
 import Foundation
 
@@ -24,20 +28,39 @@ public extension ChatMessageRole {
 public enum ChatSystemNote: Sendable {
     /// An event message for a hook run: the hook's line.
     case hook(ChatHookEvent)
-    /// An injection (or an event without a hook): context added to the prompt.
+    /// An injection (or an event of no known kind): context added to the prompt.
     case contextAdded(String)
-    /// A compaction: the summary that replaced the earlier turns, without the
-    /// api's "[Earlier conversation compacted]" opening line.
+    /// A ready compaction: the summary that replaced the earlier turns, without
+    /// the api's "[Earlier conversation compacted]" opening line.
     case compacted(summary: String)
+    /// A compaction the model is still writing (not ready, not failed).
+    case compacting
+    /// A compaction that stored no summary: why, without the api's
+    /// "Compaction failed:" opening; empty when it gave none.
+    case compactionFailed(reason: String)
+    /// A run ended in failure: its error, empty when it gave none.
+    case runFailed(error: String)
+    /// A run completed or was stopped. `text` says why when its last turn had
+    /// no reply (`run.reason`), else is usually empty.
+    case runEnded(ChatRunEvent, text: String)
+    /// Background work the agent left running ended. `background` is nil on
+    /// an event that does not say what ended.
+    case backgroundEnded(ChatBackgroundEvent?, text: String)
 }
 
 public extension ChatMessageDTO {
     /// The api opens every compaction summary with this line.
     static let compactionPrefix = "[Earlier conversation compacted]"
+    /// The api opens a failed compaction's text with this.
+    static let compactionFailedPrefix = "Compaction failed:"
 
     /// web isSystemMessage: injections, events and compactions render as a
     /// muted row instead of a bubble.
     var isSystemMessage: Bool { role == .injection || role == .event || role == .compaction }
+
+    /// web agent.tsx isCompacting: a compaction still being written. The
+    /// chat counts as working while one is.
+    var isCompacting: Bool { role == .compaction && !status.isTerminal }
 
     /// The hook run an event message records, or nil.
     var hookEvent: ChatHookEvent? {
@@ -49,16 +72,33 @@ public extension ChatMessageDTO {
     /// not one, or one with nothing to show.
     var systemNote: ChatSystemNote? {
         guard isSystemMessage else { return nil }
-        if let hook = hookEvent { return .hook(hook) }
-        guard let text = content?.first(where: { $0.type == .text })?.text?
-            .trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
-        if role == .compaction {
-            let summary = text.hasPrefix(Self.compactionPrefix)
-                ? String(text.dropFirst(Self.compactionPrefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-                : text
-            return .compacted(summary: summary)
+        if role == .event, let part = content?.first(where: { $0.type == .event }) {
+            let text = Self.trimmed(part.text)
+            if let hook = part.event?.hook { return .hook(hook) }
+            switch part.event?.type {
+            case .runFailed?: return .runFailed(error: text)
+            case .runEnded?: if let run = part.event?.run { return .runEnded(run, text: text) }
+            case .background?: return .backgroundEnded(part.event?.background, text: text)
+            default: break
+            }
         }
-        return .contextAdded(text)
+        let text = Self.trimmed(content?.first(where: { $0.type == .text })?.text)
+        if role == .compaction {
+            switch status {
+            case .ready: return .compacted(summary: Self.strip(text, Self.compactionPrefix))
+            case .failed: return .compactionFailed(reason: Self.strip(text, Self.compactionFailedPrefix))
+            default: return .compacting
+            }
+        }
+        return text.isEmpty ? nil : .contextAdded(text)
+    }
+
+    private static func trimmed(_ s: String?) -> String {
+        s?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    private static func strip(_ text: String, _ prefix: String) -> String {
+        text.hasPrefix(prefix) ? trimmed(String(text.dropFirst(prefix.count))) : text
     }
 }
 

@@ -96,6 +96,33 @@ public extension InferenceClient {
         try await decode(send(request("chats/\(chatId)/settings", body: settings)))
     }
 
+    /// GET /chats/{id}/strictness: what the agent does in the chat after the
+    /// content guard flags something it read, and where that comes from (the
+    /// chat's own level, the agent's default, a team or org minimum). Set a
+    /// level with `updateChatSettings(chatId:_:)` (`strictness`).
+    func chatStrictness(chatId: String) async throws -> ChatStrictnessDTO {
+        try await decode(send(request("chats/\(chatId)/strictness", method: "GET")))
+    }
+
+    /// DELETE /chats/{id}/strictness: clear the chat's own level, back to the
+    /// agent's default. Answers with the settings as they now are.
+    @discardableResult
+    func clearChatStrictness(chatId: String) async throws -> ChatSettingsDTO {
+        try await decode(send(request("chats/\(chatId)/strictness", method: "DELETE")))
+    }
+
+    // MARK: - Agents
+
+    /// GET /agents/{id}/requirements: what the agent needs from the caller
+    /// before it runs (logins, keys, permissions), one entry per credential,
+    /// with each one's status. `versionId` asks about a version other than
+    /// the agent's current one.
+    func agentRequirements(_ agentId: String, versionId: String? = nil) async throws -> AgentRequirementsResponse {
+        let path = "agents/\(agentId)/requirements"
+        let query = versionId.map { [URLQueryItem(name: "version_id", value: $0)] } ?? []
+        return try await decode(send(request(path, method: "GET", query: query)))
+    }
+
     // MARK: - Interrupts
 
     /// POST /interrupts/{id}/resolve: `decision` is "allow" or "deny". Returns the interrupt.
@@ -103,13 +130,28 @@ public extension InferenceClient {
         try await decode(send(request("interrupts/\(interruptId)/resolve", body: DecisionBody(decision: decision))))
     }
 
+    /// GET /interrupts/{id}/always-allow/options: what "always" can save for
+    /// a secret send interrupt (an egress_login ask), for the workspace:
+    /// `options` to always allow, `denyOptions` to always deny.
+    func getInterruptAlwaysAllowOptions(_ interruptId: String) async throws -> AlwaysAllowOptionsDTO {
+        try await decode(send(request("interrupts/\(interruptId)/always-allow/options", method: "GET")))
+    }
+
+    /// POST /interrupts/{id}/always-allow: save an option (a key from
+    /// `getInterruptAlwaysAllowOptions`, an allow or a deny one) as workspace
+    /// rules. It does not answer the interrupt: resolve it after, as the
+    /// approvals page does. A stale key answers 409.
+    @discardableResult
+    func alwaysAllowInterrupt(_ interruptId: String, option: String? = nil) async throws -> AlwaysAllowResultDTO {
+        try await decode(send(request("interrupts/\(interruptId)/always-allow", body: AlwaysAllowRequest(option: option))))
+    }
+
     /// GET /agents/{ref} projected to what a chat header needs. Returns nil
     /// on any failure — agent info is decoration, not a dependency (js parity).
     /// (Run interrupts: `client.agents.listRunInterrupts`.)
     func fetchAgentInfo(_ agentRef: String) async -> AgentInfo? {
         guard let agent = try? await agents.get(agentRef) else { return nil }
-        return AgentInfo(description: agent.version?.description,
-                         examplePrompts: agent.version?.examplePrompts)
+        return AgentInfo(agent)
     }
 }
 
@@ -117,6 +159,34 @@ public extension InferenceClient {
 public struct AgentInfo: Sendable {
     public var description: String?
     public var examplePrompts: [String]?
+    /// What the agent's model takes besides text ("image", "file", …), from
+    /// its core app version's metadata. nil when unknown: then assume
+    /// everything (js model_capabilities).
+    public var modelCapabilities: [String]?
+    /// The agent's id (js agent_id).
+    public var agentId: String?
+    /// The agent's current version (js version_id).
+    public var versionId: String?
+
+    public init(description: String? = nil, examplePrompts: [String]? = nil,
+                modelCapabilities: [String]? = nil, agentId: String? = nil, versionId: String? = nil) {
+        self.description = description
+        self.examplePrompts = examplePrompts
+        self.modelCapabilities = modelCapabilities
+        self.agentId = agentId
+        self.versionId = versionId
+    }
+
+    /// From GET /agents/{ref}, as js fetchAgentInfo projects it.
+    public init(_ agent: AgentDTO) {
+        let version = agent.version
+        let caps = version?.coreApp?.app?.version?.metadata?["capabilities"]?.arrayValue
+        self.init(description: version?.description,
+                  examplePrompts: version?.examplePrompts,
+                  modelCapabilities: caps.map { $0.compactMap(\.stringValue) },
+                  agentId: agent.id.isEmpty ? nil : agent.id,
+                  versionId: agent.versionId.isEmpty ? version?.id : agent.versionId)
+    }
 }
 
 // MARK: - Run and busy state (mirrors js/sdk-js/src/utils.ts)

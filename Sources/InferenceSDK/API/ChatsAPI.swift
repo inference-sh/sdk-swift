@@ -29,6 +29,15 @@ public struct ChatsAPI: Sendable {
         try await client.decode(client.send(client.request("chats/\(chatId)", method: "PATCH", body: data)))
     }
 
+    /// POST /chats/{id}/project: files the chat in the project; nil takes it
+    /// out of its project. Answers with the chat (`project_id`, and
+    /// `updated_at`: filing counts as activity).
+    @discardableResult
+    public func setProject(_ chatId: String, projectId: String?) async throws -> ChatDTO {
+        try await client.decode(client.send(client.request("chats/\(chatId)/project",
+                                                           body: ChatProjectRequest(projectId: projectId))))
+    }
+
     /// DELETE /chats/{id}.
     public func delete(_ chatId: String) async throws {
         _ = try await client.send(client.request("chats/\(chatId)", method: "DELETE"))

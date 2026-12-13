@@ -398,4 +398,43 @@ final class AgentChatTests: XCTestCase {
         guard case .contextAdded = message(.event, [ChatMessageContent(type: .text, text: "something ran")]).systemNote
         else { return XCTFail() }
     }
+
+    /// web system-message.test.tsx: run and background events, and a
+    /// compaction's three states.
+    func testRunBackgroundAndCompactionNotes() {
+        func event(_ e: ChatEvent, _ text: String? = nil) -> ChatMessageDTO {
+            message(.event, [ChatMessageContent(type: .event, text: text, event: e)])
+        }
+        guard case .runFailed(let error) = event(ChatEvent(type: .runFailed), " run timed out after 30m0s without activity\n").systemNote
+        else { return XCTFail() }
+        XCTAssertEqual(error, "run timed out after 30m0s without activity")
+
+        let ended = event(ChatEvent(type: .runEnded, run: ChatRunEvent(runId: "r1", state: .completed, reason: .contentFlagged)),
+                          "The content guard flagged a tool result and strict mode ended the run.")
+        guard case .runEnded(let run, let why) = ended.systemNote else { return XCTFail() }
+        XCTAssertEqual(run.reason, .contentFlagged)
+        XCTAssertEqual(why, "The content guard flagged a tool result and strict mode ended the run.")
+        // A run_ended event without its run reads as its text.
+        XCTAssertNil(event(ChatEvent(type: .runEnded)).systemNote)
+
+        let bg = ChatBackgroundEvent(taskId: "t1", kind: .backgroundCommand, command: "make build", status: .backgroundFailed, exitCode: 2)
+        guard case .backgroundEnded(let b, let text) = event(ChatEvent(type: .background, background: bg), "`make build` failed (exit 2)").systemNote
+        else { return XCTFail() }
+        XCTAssertEqual(b?.status, .backgroundFailed)
+        XCTAssertEqual(text, "`make build` failed (exit 2)")
+
+        var compaction = ChatMessageDTO(id: "c", visibility: .private, status: .pending, role: .compaction, content: [],
+                                        compactionMeta: CompactionMeta(compactedUpToOrder: 317, compactedCount: 235, estimatedTokens: 196190))
+        guard case .compacting = compaction.systemNote else { return XCTFail() }
+        XCTAssertTrue(compaction.isCompacting)
+        compaction.status = .failed
+        compaction.content = [ChatMessageContent(type: .text, text: "Compaction failed: interrupted before its summary was stored")]
+        guard case .compactionFailed(let reason) = compaction.systemNote else { return XCTFail() }
+        XCTAssertEqual(reason, "interrupted before its summary was stored")
+        XCTAssertFalse(compaction.isCompacting)
+        compaction.content = []
+        guard case .compactionFailed("") = compaction.systemNote else { return XCTFail() }
+        compaction.status = .ready
+        guard case .compacted("") = compaction.systemNote else { return XCTFail() }
+    }
 }
