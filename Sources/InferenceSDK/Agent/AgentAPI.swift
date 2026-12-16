@@ -53,6 +53,12 @@ public extension InferenceClient {
         _ = try await send(request("tools/\(toolInvocationId)", body: ToolResultRequest(result: result)))
     }
 
+    /// POST /tools/{id}: submit a client-side tool result with its files
+    /// (uploaded with POST /files), or `error` set to fail the call.
+    func submitToolResult(_ toolInvocationId: String, _ body: ToolResultRequest) async throws {
+        _ = try await send(request("tools/\(toolInvocationId)", body: body))
+    }
+
     /// GET /chats/{chatId}/tools/{id}/always-allow/options: what "always allow"
     /// can save for a call awaiting approval, narrowest first. The api computes
     /// the options from the call; each one, saved, answers it again.
