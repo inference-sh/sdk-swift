@@ -93,6 +93,15 @@ if let refreshToken = await auth.tokens?.refreshToken {
 await auth.clear()
 ```
 
+#### Signing a web view into app.inference.sh
+
+```swift
+let handoff = try await client.webHandoff(redirectTo: "/chats/abc")
+webView.load(URLRequest(url: URL(string: handoff.url)!))   // open as is
+```
+
+Rules (single-use 60 s code, never cached or logged, 403 cases): `webHandoff(redirectTo:)` in [Sources/InferenceSDK/Auth/WebHandoff.swift](Sources/InferenceSDK/Auth/WebHandoff.swift).
+
 #### Device flow
 
 For devices without a browser (a watch, a CLI), the user approves on another device:
