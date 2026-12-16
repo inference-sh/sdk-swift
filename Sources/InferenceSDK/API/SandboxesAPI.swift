@@ -4,9 +4,9 @@
 //
 // Divergences from JS, beyond the Response<T> unwrap shared by every API
 // struct here (see ChatsAPI.swift):
-// - The exec run types (`SandboxExecRun`, `ExecRunStatus`) are declared
-//   here: the models release the generated Types.swift follows does not
-//   carry ExecRunDTO yet (the JS file has the same TODO).
+// - `SandboxExecRun` is declared here and used in place of the generated
+//   ExecRunDTO; `ExecRunStatus` is generated (Types.swift), with
+//   `isTerminal` added below.
 // - SandboxesAPI always reaches the files API through its client, so the
 //   JS refusal of readFile/writeFile on a bare SandboxesAPI has no case here.
 // - The kept remote ids live on the client (`sandboxRemoteIds`), shared by
@@ -15,8 +15,8 @@
 // - Errors JS throws as Error / RangeError are `SandboxError`.
 // - startExec, getExec, execOutput, killExec and rememberRemote follow the
 //   JS handle's additions to SandboxesAPI (sdk-js#839).
-// - `SandboxFileTransferDTO.run` is added to the generated type by hand
-//   (Types.swift), as `SandboxExecRun`, until the models release has it.
+// - `SandboxFileTransferDTO.run` is typed by hand in the generated file
+//   (Types.swift) as `SandboxExecRun` in place of ExecRunDTO.
 //
 // Nothing here relies on the API holding a request open: exec starts the
 // run and follows it (GET /execs/{id}, then its output), and a file import
@@ -34,24 +34,7 @@ import FoundationNetworking
 
 // TODO(models): use the generated types once the models release carries them.
 
-/// Where an exec run stands (go/models ExecRunStatus).
-public struct ExecRunStatus: RawRepresentable, Codable, Hashable, Sendable {
-    public let rawValue: String
-    public init(rawValue: String) { self.rawValue = rawValue }
-
-    /// Waiting for one of its remote's running slots.
-    public static let queued = ExecRunStatus(rawValue: "queued")
-    /// Given a slot and sent; the host's ack not yet in.
-    public static let pending = ExecRunStatus(rawValue: "pending")
-    /// The host took it; output is streaming.
-    public static let running = ExecRunStatus(rawValue: "running")
-    /// The process ended; `exitCode` is set.
-    public static let exited = ExecRunStatus(rawValue: "exited")
-    /// Terminated by a signal, its timeout or a cancel.
-    public static let killed = ExecRunStatus(rawValue: "killed")
-    /// The host refused to run it.
-    public static let denied = ExecRunStatus(rawValue: "denied")
-
+extension ExecRunStatus {
     /// A run's statuses once it has finished.
     public var isTerminal: Bool { self == .exited || self == .killed || self == .denied }
 }
