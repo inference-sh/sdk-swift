@@ -5972,6 +5972,49 @@ public struct ChatStrictnessDTO: Codable, Sendable {
     }
 }
 
+/// ChatAgentConfigImpact is what changing a chat's agent config to a given
+/// one would cost the chat (POST /chats/{id}/agent/config/impact), worked out
+/// from the request its next model call would send.
+public struct ChatAgentConfigImpact: Codable, Sendable {
+    /// ModelChanged: the new config runs another model (app).
+    public var modelChanged: Bool
+    /// CacheWarm: the chat's last reply was written moments ago, within the
+    /// prompt cache's lifetime, on the config it runs on now.
+    public var cacheWarm: Bool
+    /// CacheLost: the cache is warm and the new config sends another prefix
+    /// (model, system prompt or tools), so the next reply reads the whole
+    /// conversation again at the uncached price.
+    public var cacheLost: Bool
+    /// ThinkingLost: earlier replies carry saved thinking from a model the
+    /// new config does not run, which is not sent to it.
+    public var thinkingLost: Bool
+    /// CompactionNeeded: the conversation is past the new model's compaction
+    /// point, so its next turn starts by summarizing.
+    public var compactionNeeded: Bool
+
+    public init(
+        modelChanged: Bool = false,
+        cacheWarm: Bool = false,
+        cacheLost: Bool = false,
+        thinkingLost: Bool = false,
+        compactionNeeded: Bool = false
+    ) {
+        self.modelChanged = modelChanged
+        self.cacheWarm = cacheWarm
+        self.cacheLost = cacheLost
+        self.thinkingLost = thinkingLost
+        self.compactionNeeded = compactionNeeded
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case modelChanged = "model_changed"
+        case cacheWarm = "cache_warm"
+        case cacheLost = "cache_lost"
+        case thinkingLost = "thinking_lost"
+        case compactionNeeded = "compaction_needed"
+    }
+}
+
 /// ChatAgentDTO is what POST /chats/{id}/agent answers with: the agent the
 /// chat now runs on. A client merges it into the chat it holds.
 public struct ChatAgentDTO: Codable, Sendable {
@@ -9195,6 +9238,11 @@ public struct ErrorCode: RawRepresentable, Codable, Hashable, Sendable {
     /// Clients stop viewing as the team on it.
     public static let impersonationReasonRequired = ErrorCode(rawValue: "impersonation_reason_required")
     public static let mcpAuthExpired = ErrorCode(rawValue: "mcp_auth_expired")
+    /// ErrorCodeMCPInsufficientScope (403): a connected MCP server refused
+    /// its login for want of a scope (RFC 6750 insufficient_scope). The
+    /// meta (MCPInsufficientScopeMeta) names the scopes it asked for; adding
+    /// them to the login (POST /credentials/{provider}/scopes) mends it.
+    public static let mcpInsufficientScope = ErrorCode(rawValue: "mcp_insufficient_scope")
     /// Admin elevation ("belt admin elevate"). AdminSessionRequired (403): a
     /// platform admin's credential that carries no admin power reached an
     /// admin route; a CLI login gets it by elevating. CLISessionRequired
@@ -9414,6 +9462,40 @@ public struct ScopeRefusedMeta: Codable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case requiredScope = "required_scope"
+    }
+}
+
+/// MCPInsufficientScopeMeta is the meta of an mcp_insufficient_scope error:
+/// the server, the login provider to add scopes on, the scopes the server's
+/// challenge asked for and its own explanation. Adding scopes re-authorizes
+/// what the login holds along with these, so nothing held is lost.
+public struct MCPInsufficientScopeMeta: Codable, Sendable {
+    public var server: String
+    public var provider: String
+    public var identifier: String?
+    public var scopes: [String]?
+    public var description: String?
+
+    public init(
+        server: String = "",
+        provider: String = "",
+        identifier: String? = nil,
+        scopes: [String]? = nil,
+        description: String? = nil
+    ) {
+        self.server = server
+        self.provider = provider
+        self.identifier = identifier
+        self.scopes = scopes
+        self.description = description
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case server = "server"
+        case provider = "provider"
+        case identifier = "identifier"
+        case scopes = "scopes"
+        case description = "description"
     }
 }
 
@@ -14386,6 +14468,10 @@ public struct KnowledgeCreateRequest: Codable, Sendable {
     public var lifecycle: KnowledgeLifecycle?
     /// Version content (inline — creates first version)
     @Indirect public var version: KnowledgeVersionInput?
+    /// CreateOnly refuses a name already taken in the namespace: the request
+    /// answers 409 name_conflict and the existing entry is left as it is.
+    /// Without it, a taken name gets a new version of that entry.
+    public var createOnly: Bool?
 
     public init(
         name: String = "",
@@ -14394,7 +14480,8 @@ public struct KnowledgeCreateRequest: Codable, Sendable {
         repoUrl: String? = nil,
         type: KnowledgeType? = nil,
         lifecycle: KnowledgeLifecycle? = nil,
-        version: KnowledgeVersionInput? = nil
+        version: KnowledgeVersionInput? = nil,
+        createOnly: Bool? = nil
     ) {
         self.name = name
         self.title = title
@@ -14403,6 +14490,7 @@ public struct KnowledgeCreateRequest: Codable, Sendable {
         self.type = type
         self.lifecycle = lifecycle
         self.version = version
+        self.createOnly = createOnly
     }
 
     enum CodingKeys: String, CodingKey {
@@ -14413,6 +14501,7 @@ public struct KnowledgeCreateRequest: Codable, Sendable {
         case type = "type"
         case lifecycle = "lifecycle"
         case version = "version"
+        case createOnly = "create_only"
     }
 }
 
@@ -14920,6 +15009,10 @@ public struct SetupActionType: RawRepresentable, Codable, Hashable, Sendable {
     /// login to the sandbox (POST /sandboxes/{id}/grants/requests; belt
     /// sandbox credentials request <provider>).
     public static let setupActionRequestGrant = SetupActionType(rawValue: "request_grant")
+    /// SetupActionUpgradePlan: the requirement is met on a higher plan
+    /// (Resource names the plan feature, e.g. feature:byok). The web app
+    /// opens its upgrade dialog for Resource.
+    public static let setupActionUpgradePlan = SetupActionType(rawValue: "upgrade_plan")
 }
 
 /// SetupAction provides actionable info for resolving a missing requirement
@@ -14940,6 +15033,8 @@ public struct SetupAction: Codable, Sendable {
     /// ProviderWebsite is where the logo of a provider the platform does not
     /// list comes from; sent back when the keys are saved.
     public var providerWebsite: String?
+    /// Resource is the plan feature an upgrade_plan action unlocks.
+    public var resource: EntitlementResource?
     /// Instructions tell a person how to get what the provider
     /// asks for (markdown, links allowed).
     public var instructions: String?
@@ -14955,6 +15050,7 @@ public struct SetupAction: Codable, Sendable {
         scopeDescriptions: [String: String]? = nil,
         secrets: [String]? = nil,
         providerWebsite: String? = nil,
+        resource: EntitlementResource? = nil,
         instructions: String? = nil,
         or: SetupAction? = nil
     ) {
@@ -14965,6 +15061,7 @@ public struct SetupAction: Codable, Sendable {
         self.scopeDescriptions = scopeDescriptions
         self.secrets = secrets
         self.providerWebsite = providerWebsite
+        self.resource = resource
         self.instructions = instructions
         self.or = or
     }
@@ -14977,6 +15074,7 @@ public struct SetupAction: Codable, Sendable {
         case scopeDescriptions = "scope_descriptions"
         case secrets = "secrets"
         case providerWebsite = "provider_website"
+        case resource = "resource"
         case instructions = "instructions"
         case or = "or"
     }
@@ -15181,15 +15279,22 @@ public struct StopSandboxRequest: Codable, Sendable {
     /// running end, or after a grace of 2 minutes with them still running
     /// (status_reason says which it waits for).
     public var force: Bool?
+    /// KeepDisk, when set, changes the sandbox's keep_disk as PATCH does,
+    /// before the stop: true keeps the disk across this stop and later
+    /// ones, false drops it (also when the sandbox is stopped already).
+    public var keepDisk: Bool?
 
     public init(
-        force: Bool? = nil
+        force: Bool? = nil,
+        keepDisk: Bool? = nil
     ) {
         self.force = force
+        self.keepDisk = keepDisk
     }
 
     enum CodingKeys: String, CodingKey {
         case force = "force"
+        case keepDisk = "keep_disk"
     }
 }
 
@@ -15227,6 +15332,11 @@ public struct CreateSandboxRequest: Codable, Sendable {
     /// (INF-1251). Sizes left at zero take the snapshot's; the disk is never
     /// smaller than the snapshot's.
     public var fromSnapshotId: String?
+    /// KeepDisk keeps the disk across a stop: the engine keeps it for 7
+    /// days after the stop, and the next start goes back to it. Unset
+    /// (false): a stop drops the disk, and the next start begins on a new
+    /// one from the image, with the same id and remote.
+    public var keepDisk: Bool?
     /// APIScopes is the inference.sh access the box gets beyond running
     /// its remote: reads, apps:execute, files:write and apps:write, cut to
     /// what the caller can hand on. Empty: the remote's alone. A sandbox an
@@ -15243,6 +15353,7 @@ public struct CreateSandboxRequest: Codable, Sendable {
         credentials: [SandboxCredential]? = nil,
         idleTimeoutSeconds: Int? = nil,
         fromSnapshotId: String? = nil,
+        keepDisk: Bool? = nil,
         apiScopes: [Scope]? = nil
     ) {
         self.name = name
@@ -15253,6 +15364,7 @@ public struct CreateSandboxRequest: Codable, Sendable {
         self.credentials = credentials
         self.idleTimeoutSeconds = idleTimeoutSeconds
         self.fromSnapshotId = fromSnapshotId
+        self.keepDisk = keepDisk
         self.apiScopes = apiScopes
     }
 
@@ -15265,6 +15377,7 @@ public struct CreateSandboxRequest: Codable, Sendable {
         case credentials = "credentials"
         case idleTimeoutSeconds = "idle_timeout_seconds"
         case fromSnapshotId = "from_snapshot_id"
+        case keepDisk = "keep_disk"
         case apiScopes = "api_scopes"
     }
 }
@@ -15275,15 +15388,21 @@ public struct UpdateSandboxRequest: Codable, Sendable {
     /// IdleTimeoutSeconds is as in CreateSandboxRequest. Changing it counts
     /// as activity.
     public var idleTimeoutSeconds: Int?
+    /// KeepDisk is as in CreateSandboxRequest. Set false on a stopped
+    /// sandbox, the disk its engine keeps is dropped.
+    public var keepDisk: Bool?
 
     public init(
-        idleTimeoutSeconds: Int? = nil
+        idleTimeoutSeconds: Int? = nil,
+        keepDisk: Bool? = nil
     ) {
         self.idleTimeoutSeconds = idleTimeoutSeconds
+        self.keepDisk = keepDisk
     }
 
     enum CodingKeys: String, CodingKey {
         case idleTimeoutSeconds = "idle_timeout_seconds"
+        case keepDisk = "keep_disk"
     }
 }
 
@@ -15347,6 +15466,9 @@ public struct SandboxDTO: Codable, Sendable {
     /// drop it sooner when its host runs short of disk.
     public var diskKept: Bool
     public var diskKeptUntil: String?
+    /// KeepDisk: a stop keeps the disk (DiskKept). False: a stop drops it,
+    /// and the next start begins on a new disk from the image.
+    public var keepDisk: Bool
     /// IdleTimeoutSeconds stops the running box this long after
     /// LastActivityAt; 0 never does.
     public var idleTimeoutSeconds: Int
@@ -15392,6 +15514,7 @@ public struct SandboxDTO: Codable, Sendable {
         stoppedAt: String? = nil,
         diskKept: Bool = false,
         diskKeptUntil: String? = nil,
+        keepDisk: Bool = false,
         idleTimeoutSeconds: Int = 0,
         lastActivityAt: String? = nil,
         apiScopes: [Scope]? = nil,
@@ -15424,6 +15547,7 @@ public struct SandboxDTO: Codable, Sendable {
         self.stoppedAt = stoppedAt
         self.diskKept = diskKept
         self.diskKeptUntil = diskKeptUntil
+        self.keepDisk = keepDisk
         self.idleTimeoutSeconds = idleTimeoutSeconds
         self.lastActivityAt = lastActivityAt
         self.apiScopes = apiScopes
@@ -15458,6 +15582,7 @@ public struct SandboxDTO: Codable, Sendable {
         case stoppedAt = "stopped_at"
         case diskKept = "disk_kept"
         case diskKeptUntil = "disk_kept_until"
+        case keepDisk = "keep_disk"
         case idleTimeoutSeconds = "idle_timeout_seconds"
         case lastActivityAt = "last_activity_at"
         case apiScopes = "api_scopes"
@@ -15859,6 +15984,8 @@ public struct ForkSandboxRequest: Codable, Sendable {
     /// IdleTimeoutSeconds is as in CreateSandboxRequest; unset takes the
     /// source's.
     public var idleTimeoutSeconds: Int?
+    /// KeepDisk is as in CreateSandboxRequest; unset takes the source's.
+    public var keepDisk: Bool?
     /// KeepSnapshot keeps the fork's snapshot as one of the workspace's
     /// (listed, deleted by hand). Unset, it is deleted once every fork has
     /// started or failed.
@@ -15868,11 +15995,13 @@ public struct ForkSandboxRequest: Codable, Sendable {
         name: String? = nil,
         count: Int? = nil,
         idleTimeoutSeconds: Int? = nil,
+        keepDisk: Bool? = nil,
         keepSnapshot: Bool? = nil
     ) {
         self.name = name
         self.count = count
         self.idleTimeoutSeconds = idleTimeoutSeconds
+        self.keepDisk = keepDisk
         self.keepSnapshot = keepSnapshot
     }
 
@@ -15880,6 +16009,7 @@ public struct ForkSandboxRequest: Codable, Sendable {
         case name = "name"
         case count = "count"
         case idleTimeoutSeconds = "idle_timeout_seconds"
+        case keepDisk = "keep_disk"
         case keepSnapshot = "keep_snapshot"
     }
 }
