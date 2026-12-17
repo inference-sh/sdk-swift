@@ -43,7 +43,7 @@ final class SandboxesTests: XCTestCase {
         """
         {"id":"\(id)","short_id":"\(id)","created_at":"x","updated_at":"x","user_id":"u","team_id":"t",
          "visibility":"private","name":"dev","image":"img","vcpus":2,"memory_mib":4096,"disk_mib":10240,
-         "infra":"cloud","desired_state":"\(desired)","status":"\(status)","generation":1,"disk_kept":false,
+         "infra":"cloud","desired_state":"\(desired)","status":"\(status)","generation":1,"disk_kept":false,"keep_disk":false,
          "idle_timeout_seconds":900\(remoteId.map { #","remote_id":"\#($0)""# } ?? "")\(reason.map { #","status_reason":"\#($0)""# } ?? "")}
         """
     }
