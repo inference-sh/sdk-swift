@@ -2291,6 +2291,10 @@ public struct DeviceAuthPollResponse: Codable, Sendable {
     /// CLI login that asked now carries admin power until then. No
     /// credential comes with it.
     public var adminUntil: String?
+    /// GrantedScopes is set when a scope grant (POST /device/auth/grant) was
+    /// approved: the scopes the CLI login that asked now holds besides what
+    /// it held. No credential comes with it.
+    public var grantedScopes: [Scope]?
     /// Interval is the polling interval in seconds the device is now held
     /// to, set with status slow_down (RFC 8628 3.5: each one raises it by
     /// five seconds).
@@ -2302,6 +2306,7 @@ public struct DeviceAuthPollResponse: Codable, Sendable {
         sessionToken: String? = nil,
         teamId: String? = nil,
         adminUntil: String? = nil,
+        grantedScopes: [Scope]? = nil,
         interval: Int? = nil
     ) {
         self.status = status
@@ -2309,6 +2314,7 @@ public struct DeviceAuthPollResponse: Codable, Sendable {
         self.sessionToken = sessionToken
         self.teamId = teamId
         self.adminUntil = adminUntil
+        self.grantedScopes = grantedScopes
         self.interval = interval
     }
 
@@ -2318,7 +2324,39 @@ public struct DeviceAuthPollResponse: Codable, Sendable {
         case sessionToken = "session_token"
         case teamId = "team_id"
         case adminUntil = "admin_until"
+        case grantedScopes = "granted_scopes"
         case interval = "interval"
+    }
+}
+
+/// DeviceAuthDenyRequest is the body of POST /device/auth/deny: the person
+/// refuses a scope grant code (kind scope_grant) of their own CLI login.
+public struct DeviceAuthDenyRequest: Codable, Sendable {
+    public var code: String
+
+    public init(
+        code: String = ""
+    ) {
+        self.code = code
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case code = "code"
+    }
+}
+
+/// DeviceAuthDenyResponse is POST /device/auth/deny.
+public struct DeviceAuthDenyResponse: Codable, Sendable {
+    public var denied: Bool
+
+    public init(
+        denied: Bool = false
+    ) {
+        self.denied = denied
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case denied = "denied"
     }
 }
 
@@ -2376,6 +2414,81 @@ public struct AdminElevateResponse: Codable, Sendable {
         case expiresIn = "expires_in"
         case interval = "interval"
         case ttlSeconds = "ttl_seconds"
+    }
+}
+
+/// ScopeGrantRequest is the body of POST /device/auth/grant: the caller's
+/// CLI login asks its owner to add Scopes to it.
+public struct ScopeGrantRequest: Codable, Sendable {
+    public var scopes: [Scope]?
+
+    public init(
+        scopes: [Scope]? = nil
+    ) {
+        self.scopes = scopes
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case scopes = "scopes"
+    }
+}
+
+/// ScopeGrantResponse is a pending scope grant: the owner approves UserCode
+/// at ApproveURL in their browser and the CLI polls PollURL, whose answer
+/// says approved (with granted_scopes) and carries no credential.
+/// RequestedScopes is what was asked for less what the login already holds.
+public struct ScopeGrantResponse: Codable, Sendable {
+    public var userCode: String
+    public var deviceCode: String
+    public var pollUrl: String
+    public var approveUrl: String
+    public var expiresIn: Int
+    public var interval: Int
+    public var requestedScopes: [Scope]?
+
+    public init(
+        userCode: String = "",
+        deviceCode: String = "",
+        pollUrl: String = "",
+        approveUrl: String = "",
+        expiresIn: Int = 0,
+        interval: Int = 0,
+        requestedScopes: [Scope]? = nil
+    ) {
+        self.userCode = userCode
+        self.deviceCode = deviceCode
+        self.pollUrl = pollUrl
+        self.approveUrl = approveUrl
+        self.expiresIn = expiresIn
+        self.interval = interval
+        self.requestedScopes = requestedScopes
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case userCode = "user_code"
+        case deviceCode = "device_code"
+        case pollUrl = "poll_url"
+        case approveUrl = "approve_url"
+        case expiresIn = "expires_in"
+        case interval = "interval"
+        case requestedScopes = "requested_scopes"
+    }
+}
+
+/// ApiKeyScopeGrantRequest is the body of POST /apikeys/{id}/scopes: the
+/// scopes to add to the key. Scopes it already holds are left as they are;
+/// nothing is ever taken away.
+public struct ApiKeyScopeGrantRequest: Codable, Sendable {
+    public var add: [Scope]?
+
+    public init(
+        add: [Scope]? = nil
+    ) {
+        self.add = add
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case add = "add"
     }
 }
 
@@ -9318,6 +9431,10 @@ public struct ErrorCode: RawRepresentable, Codable, Hashable, Sendable {
     /// that owes nothing beyond its open invoices (GET /admin/invoices/preview
     /// shows the due amount).
     public static let nothingToInvoice = ErrorCode(rawValue: "nothing_to_invoice")
+    /// ErrorCodeNothingToGrant (400): a scope grant (POST /device/auth/grant,
+    /// POST /apikeys/{id}/scopes) asked only for scopes the credential
+    /// already holds.
+    public static let nothingToGrant = ErrorCode(rawValue: "nothing_to_grant")
     /// Authorization codes (device sign-in, admin elevation) (400): the code
     /// is unknown, already approved or denied, or past its expiry.
     public static let invalidCode = ErrorCode(rawValue: "invalid_code")
@@ -9453,15 +9570,23 @@ public struct VisibilityNotAllowedMeta: Codable, Sendable {
 /// credential does not hold. The detail says what would hold it.
 public struct ScopeRefusedMeta: Codable, Sendable {
     public var requiredScope: Scope
+    /// APIKeyID is the id of the API key the request was made with, when it
+    /// was one and the scope is one a key may hold (insufficient_scope): its
+    /// holder adds the scope at /settings/keys/<id>?grant=<scope>. Never set
+    /// for another credential.
+    public var apiKeyId: String?
 
     public init(
-        requiredScope: Scope
+        requiredScope: Scope,
+        apiKeyId: String? = nil
     ) {
         self.requiredScope = requiredScope
+        self.apiKeyId = apiKeyId
     }
 
     enum CodingKeys: String, CodingKey {
         case requiredScope = "required_scope"
+        case apiKeyId = "api_key_id"
     }
 }
 
@@ -14661,6 +14786,11 @@ public struct OAuthAuthorizeInfoResponse: Codable, Sendable {
     public var stepUpRequired: Bool
     public var stepUpAction: StepUpAction?
     public var stepUpTarget: String?
+    /// AlreadyGranted is the part of Scopes the caller already granted this
+    /// client, for this team, with a grant that is still live: the consent
+    /// page shows those as already granted and the rest as new. Empty for a
+    /// client with no live grant.
+    public var alreadyGranted: [Scope]?
 
     public init(
         clientName: String = "",
@@ -14671,7 +14801,8 @@ public struct OAuthAuthorizeInfoResponse: Codable, Sendable {
         redirectHost: String = "",
         stepUpRequired: Bool = false,
         stepUpAction: StepUpAction? = nil,
-        stepUpTarget: String? = nil
+        stepUpTarget: String? = nil,
+        alreadyGranted: [Scope]? = nil
     ) {
         self.clientName = clientName
         self.clientType = clientType
@@ -14682,6 +14813,7 @@ public struct OAuthAuthorizeInfoResponse: Codable, Sendable {
         self.stepUpRequired = stepUpRequired
         self.stepUpAction = stepUpAction
         self.stepUpTarget = stepUpTarget
+        self.alreadyGranted = alreadyGranted
     }
 
     enum CodingKeys: String, CodingKey {
@@ -14694,6 +14826,7 @@ public struct OAuthAuthorizeInfoResponse: Codable, Sendable {
         case stepUpRequired = "step_up_required"
         case stepUpAction = "step_up_action"
         case stepUpTarget = "step_up_target"
+        case alreadyGranted = "already_granted"
     }
 }
 
@@ -22569,6 +22702,12 @@ public struct StepUpAction: RawRepresentable, Codable, Hashable, Sendable {
     /// their scopes it was not started with, until it ends (target:
     /// run|scope).
     public static let stepUpRunScopeGrant = StepUpAction(rawValue: "run_scope_grant")
+    /// StepUpScopeGrantApprove: approve a scope grant of one of the
+    /// person's CLI logins, adding scopes to it (target: code|scopes).
+    public static let stepUpScopeGrantApprove = StepUpAction(rawValue: "scope_grant_approve")
+    /// StepUpAPIKeyScopeGrant: add scopes to an API key (target:
+    /// key|scopes).
+    public static let stepUpAPIKeyScopeGrant = StepUpAction(rawValue: "apikey_scope_grant")
 }
 
 /// TeamMemberAddOutcome is what adding an existing account to a team by email
