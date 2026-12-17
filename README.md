@@ -344,7 +344,7 @@ The SDK moves frames. To record and play them, `InferenceAudio` has a microphone
 
 ### Chat sessions
 
-`AgentChatSession` is the full agent chat state machine: it creates the chat on the first message, follows the chat's server-sent event stream, applies token deltas to the right message, reconnects, and pages older messages. It's the same model the inference.sh web app runs on (a port of `sdk-js`'s agent actions and reducer), and it's UI-framework free, so you can drive SwiftUI, UIKit, AppKit or a CLI from it.
+`AgentChatSession` is the full agent chat state machine: it creates the chat on the first message, follows the chat's server-sent event stream, applies token deltas to the right message, reconnects (and refetches the chat after a reconnect or a stream that ended mid-turn, since the API does not replay what a dropped stream missed), and pages older messages. A message update that carries less text than the deltas have built keeps the streamed text until the message is done. It's the same model the inference.sh web app runs on (a port of `sdk-js`'s agent actions and reducer), and it's UI-framework free, so you can drive SwiftUI, UIKit, AppKit or a CLI from it.
 
 ```swift
 import InferenceSDK

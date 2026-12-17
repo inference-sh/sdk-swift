@@ -295,19 +295,76 @@ public final class AgentChatSession {
             self.deltaAccum = createLLMDeltaAccumulator()
             self.deltaTargetId = nil
             do {
-                for try await event in client.chatStream(chatId: id) {
+                for try await item in client.chatStreamItems(chatId: id) {
                     if Task.isCancelled { return }
-                    self.apply(event)
+                    switch item {
+                    case .event(let event):
+                        self.apply(event)
+                    case .reconnected:
+                        // js onReconnect: partial text from before the drop
+                        // is replaced by the fetched messages.
+                        self.deltaAccum = createLLMDeltaAccumulator()
+                        self.deltaTargetId = nil
+                        await self.resync(id)
+                    }
                 }
             } catch is CancellationError {
                 return
             } catch {
                 self.callbacks.onError?(error)
             }
-            // Unexpected end (reconnects exhausted): mirror js onEnd.
+            // Unexpected end (the server closed it and reconnects ran out, or
+            // a refusal): js onEnd. Release the task first so a send opens a
+            // new stream, then read the chat: a turn still running would
+            // leave the UI busy with nothing to end it, so poll it until idle.
             if !Task.isCancelled, self.streamTask != nil {
                 self.streamTask = nil
+                let chat = await self.resync(id)
+                guard !Task.isCancelled, self.streamTask == nil, self.state.chatId == id else { return }
+                if chat?.isBusy ?? self.state.chat?.isBusy ?? false {
+                    self.pollUntilIdle(id)
+                    return
+                }
                 self.setConnection(.idle)
+            }
+        }
+    }
+
+    /// js resync: the API does not replay what a dropped stream missed, so
+    /// the chat as fetched is the source of truth. Its messages merge into the
+    /// ones held (older pages stay loaded). Returns the chat, nil on failure
+    /// or when the session moved to another chat meanwhile.
+    @discardableResult
+    private func resync(_ id: String) async -> ChatDTO? {
+        guard let loaded = try? await loadChat(id), state.chatId == id else { return nil }
+        var messages = state.messages
+        for message in loaded.chat.chatMessages ?? [] {
+            if let index = messages.firstIndex(where: { $0.id == message.id }) {
+                messages[index] = message
+            } else {
+                messages.append(message)
+            }
+        }
+        dispatch(.setMessages(messages.sorted { $0.order < $1.order }))
+        dispatch(.updateChat(loaded.chat))
+        emitStatus(loaded.chat.isBusy ? "streaming" : "idle")
+        checkTurnEnd(loaded.chat)
+        return loaded.chat
+    }
+
+    /// js pollChat untilIdle: after the stream ended mid-turn, read the chat
+    /// every few seconds until the turn is over. Stops when a new stream
+    /// starts (a send, refresh), the session moves to another chat or is
+    /// released.
+    private func pollUntilIdle(_ id: String, every interval: UInt64 = 3_000_000_000) {
+        Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: interval)
+                guard let self, self.streamTask == nil, self.state.chatId == id else { return }
+                if let chat = await self.resync(id), !chat.isBusy {
+                    if self.streamTask == nil { self.setConnection(.idle) }
+                    return
+                }
             }
         }
     }
