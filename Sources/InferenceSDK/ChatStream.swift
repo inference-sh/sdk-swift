@@ -23,6 +23,15 @@ public enum ChatStreamEvent: Sendable {
     case runFields(FieldUpdate)
 }
 
+/// What the session reads off the stream: the events, and a marker when a
+/// dropped connection was opened again. The API does not replay what a
+/// dropped stream missed, so the reader refetches the chat on `reconnected`
+/// (js StreamableManager onReconnect).
+enum ChatStreamItem: Sendable {
+    case event(ChatStreamEvent)
+    case reconnected
+}
+
 /// A partial stream update: the server's `{ "data": ..., "fields": [...] }`
 /// with only the named fields in `data`. It cannot decode as a DTO, so it
 /// stays JSON and merges into the object it updates.
@@ -70,90 +79,107 @@ public extension InferenceClient {
     /// consumer stops iterating or reconnects are exhausted.
     func chatStream(chatId: String) -> AsyncThrowingStream<ChatStreamEvent, Error> {
         producerStream { continuation in
-            let url = self.baseURL.appendingPathComponent("chats/\(chatId)/stream")
-            let maxReconnects = 5
-            let reconnectDelayMs: UInt64 = 1_000
-            var attempts = 0
-            var lastError: Error?
-
-            while true {
-                try Task.checkCancellation()
-
-                // Build directly: request(...) sets Connection: close, which kills
-                // a long-lived SSE stream.
-                var req = URLRequest(url: url)
-                req.httpMethod = "GET"
-                req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-                req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
-                req.setValue(self.clientSource, forHTTPHeaderField: "X-Client-Source")
-                // For a data task this is an INACTIVITY timeout (resets on every
-                // byte). The server heartbeats every 10s (go/api common/stream),
-                // so 45s of silence means the TCP connection is dead — surface it
-                // so the reconnect loop below replaces it. `.infinity` here made
-                // a stale connection hang forever with no error: the app sat
-                // "thinking" while queued messages completed server-side unseen.
-                req.timeoutInterval = 45
-
-                // openLineStream asks `auth` for a token on every connect,
-                // retries a 401 once with a forced refresh and throws a
-                // non-2xx answer as InferenceError.http, which is not
-                // transient: surfaced below, never reconnected.
-                var stream: HTTPLineStream?
-                do {
-                    let (opened, _) = try await self.openLineStream(req)
-                    stream = opened
-
-                    // SSE frame state: an event ends on a blank line; `data:` lines
-                    // concatenate with "\n"; lines starting with ":" are heartbeats.
-                    var eventName = "message"
-                    var dataBuffer = ""
-                    var sawData = false
-                    for try await line in opened.lines {
-                        try Task.checkCancellation()
-                        let text = String(decoding: line, as: UTF8.self)
-                        if text.isEmpty {
-                            if sawData, let event = Self.parseChatStreamEvent(eventName, dataBuffer) {
-                                continuation.yield(event)
-                                attempts = 0  // any event resets the reconnect counter
-                            }
-                            eventName = "message"; dataBuffer = ""; sawData = false
-                            continue
-                        }
-                        if text.hasPrefix(":") { continue }  // heartbeat / comment
-                        if text.hasPrefix("event:") {
-                            eventName = Self.sseValue(text, after: "event:")
-                        } else if text.hasPrefix("data:") {
-                            let v = Self.sseValue(text, after: "data:")
-                            dataBuffer += sawData ? "\n" + v : v
-                            sawData = true
-                        }
-                        // id:/retry:/unknown fields ignored
-                    }
-                    // Stream ended without error: treat as an unexpected end and reconnect.
-                    opened.cancel()
-                } catch is CancellationError {
-                    stream?.cancel()
-                    return
-                } catch let e as InferenceError {
-                    stream?.cancel()
-                    if case .http = e { throw e }  // non-2xx: no reconnect
-                    lastError = e                  // transport error: reconnect
-                } catch let e as OAuthError where e.isPermanent {
-                    stream?.cancel()
-                    throw e                        // signed out: reconnecting cannot help
-                } catch {
-                    stream?.cancel()
-                    lastError = error              // transport error: reconnect
-                }
-
-                // Reconnect unless exhausted.
-                if attempts >= maxReconnects {
-                    if let lastError { throw lastError }
-                    return
-                }
-                attempts += 1
-                try await Task.sleep(nanoseconds: reconnectDelayMs * 1_000_000)
+            try await self.readChatStream(chatId: chatId) { item in
+                if case .event(let event) = item { continuation.yield(event) }
             }
+        }
+    }
+
+    /// `chatStream` with a `reconnected` marker each time a dropped
+    /// connection is opened again, before its first event.
+    internal func chatStreamItems(chatId: String) -> AsyncThrowingStream<ChatStreamItem, Error> {
+        producerStream { continuation in
+            try await self.readChatStream(chatId: chatId) { continuation.yield($0) }
+        }
+    }
+
+    private func readChatStream(chatId: String, _ emit: @Sendable (ChatStreamItem) -> Void) async throws {
+        let url = self.baseURL.appendingPathComponent("chats/\(chatId)/stream")
+        let maxReconnects = 5
+        let reconnectDelayMs: UInt64 = 1_000
+        var attempts = 0
+        var openCount = 0
+        var lastError: Error?
+
+        while true {
+            try Task.checkCancellation()
+
+            // Build directly: request(...) sets Connection: close, which kills
+            // a long-lived SSE stream.
+            var req = URLRequest(url: url)
+            req.httpMethod = "GET"
+            req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+            req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+            req.setValue(self.clientSource, forHTTPHeaderField: "X-Client-Source")
+            // For a data task this is an INACTIVITY timeout (resets on every
+            // byte). The server heartbeats every 10s (go/api common/stream),
+            // so 45s of silence means the TCP connection is dead — surface it
+            // so the reconnect loop below replaces it. `.infinity` here made
+            // a stale connection hang forever with no error: the app sat
+            // "thinking" while queued messages completed server-side unseen.
+            req.timeoutInterval = 45
+
+            // openLineStream asks `auth` for a token on every connect,
+            // retries a 401 once with a forced refresh and throws a
+            // non-2xx answer as InferenceError.http, which is not
+            // transient: surfaced below, never reconnected.
+            var stream: HTTPLineStream?
+            do {
+                let (opened, _) = try await self.openLineStream(req)
+                stream = opened
+                if openCount > 0 { emit(.reconnected) }
+                openCount += 1
+
+                // SSE frame state: an event ends on a blank line; `data:` lines
+                // concatenate with "\n"; lines starting with ":" are heartbeats.
+                var eventName = "message"
+                var dataBuffer = ""
+                var sawData = false
+                for try await line in opened.lines {
+                    try Task.checkCancellation()
+                    let text = String(decoding: line, as: UTF8.self)
+                    if text.isEmpty {
+                        if sawData, let event = Self.parseChatStreamEvent(eventName, dataBuffer) {
+                            emit(.event(event))
+                            attempts = 0  // any event resets the reconnect counter
+                        }
+                        eventName = "message"; dataBuffer = ""; sawData = false
+                        continue
+                    }
+                    if text.hasPrefix(":") { continue }  // heartbeat / comment
+                    if text.hasPrefix("event:") {
+                        eventName = Self.sseValue(text, after: "event:")
+                    } else if text.hasPrefix("data:") {
+                        let v = Self.sseValue(text, after: "data:")
+                        dataBuffer += sawData ? "\n" + v : v
+                        sawData = true
+                    }
+                    // id:/retry:/unknown fields ignored
+                }
+                // Stream ended without error: treat as an unexpected end and reconnect.
+                opened.cancel()
+            } catch is CancellationError {
+                stream?.cancel()
+                return
+            } catch let e as InferenceError {
+                stream?.cancel()
+                if case .http = e { throw e }  // non-2xx: no reconnect
+                lastError = e                  // transport error: reconnect
+            } catch let e as OAuthError where e.isPermanent {
+                stream?.cancel()
+                throw e                        // signed out: reconnecting cannot help
+            } catch {
+                stream?.cancel()
+                lastError = error              // transport error: reconnect
+            }
+
+            // Reconnect unless exhausted.
+            if attempts >= maxReconnects {
+                if let lastError { throw lastError }
+                return
+            }
+            attempts += 1
+            try await Task.sleep(nanoseconds: reconnectDelayMs * 1_000_000)
         }
     }
 

@@ -145,6 +145,56 @@ private func mergingIntoChat(_ state: AgentChatState, _ chatId: String,
     return next
 }
 
+// MARK: - Streamed text (js reducer.ts keepStreamedBlocks, applyStreamedOutput)
+
+/// The content blocks deltas stream.
+private let streamedBlockTypes: [ChatMessageContentType] = [.text, .reasoning]
+
+private func blockText(_ message: ChatMessageDTO, _ type: ChatMessageContentType) -> String? {
+    message.content?.first { $0.type == type }?.text
+}
+
+/// `copy` is an earlier version of `shown`: shown already has all of it.
+private func isBehind(_ copy: String?, _ shown: String?) -> Bool {
+    guard let shown, !shown.isEmpty else { return false }
+    return shown.hasPrefix(copy ?? "")
+}
+
+/// `content` with the block of `type` set to `text`, added in front when missing.
+private func withBlockText(_ content: [ChatMessageContent], _ type: ChatMessageContentType,
+                           _ text: String?) -> [ChatMessageContent] {
+    guard content.contains(where: { $0.type == type }) else {
+        return [ChatMessageContent(type: type, text: text)] + content
+    }
+    return content.map { block in
+        var block = block
+        if block.type == type { block.text = text }
+        return block
+    }
+}
+
+/// Streamed text and reasoning only grow until the message is done. Deltas
+/// build them locally, while a message update carries the server's saved
+/// copy, which can lag behind them (often still empty). While the message
+/// is generating, a server copy behind what is shown keeps what is shown;
+/// once the message is terminal the server's copy is final and wins.
+func keepStreamedBlocks(_ updated: ChatMessageDTO, existing: ChatMessageDTO) -> ChatMessageDTO {
+    if updated.status.isTerminal { return updated }
+    var content = updated.content ?? []
+    var kept = false
+    for type in streamedBlockTypes {
+        let shown = blockText(existing, type)
+        if isBehind(blockText(updated, type), shown), blockText(updated, type) != shown {
+            content = withBlockText(content, type, shown)
+            kept = true
+        }
+    }
+    guard kept else { return updated }
+    var message = updated
+    message.content = content
+    return message
+}
+
 /// js reducer.ts chatReducer(). Pure function: returns a new state value.
 public func chatReducer(_ state: AgentChatState, _ action: ChatAction) -> AgentChatState {
     switch action {
@@ -249,7 +299,11 @@ public func chatReducer(_ state: AgentChatState, _ action: ChatAction) -> AgentC
     case .updateMessage(let message):
         var next = state
         if let existingIndex = state.messages.firstIndex(where: { $0.id == message.id }) {
-            next.messages[existingIndex] = message
+            let existing = state.messages[existingIndex]
+            // js normalizeMessage: no content keeps the content it had.
+            var updated = message
+            if updated.content == nil { updated.content = existing.content ?? [] }
+            next.messages[existingIndex] = keepStreamedBlocks(updated, existing: existing)
             return next
         }
         next.messages = (state.messages + [message]).sorted { $0.order < $1.order }
@@ -262,7 +316,7 @@ public func chatReducer(_ state: AgentChatState, _ action: ChatAction) -> AgentC
         let applying = FieldUpdate(fields: named, values: update.values)
         guard let merged = applying.applied(to: state.messages[index], clearingOmitted: false) else { return state }
         var next = state
-        next.messages[index] = merged
+        next.messages[index] = keepStreamedBlocks(merged, existing: state.messages[index])
         return next
 
     case .addMessage(let message):
@@ -282,6 +336,10 @@ public func chatReducer(_ state: AgentChatState, _ action: ChatAction) -> AgentC
         var target = state.messages[targetIndex]
         var content = target.content ?? []
         let response = output["response"]?.stringValue
+        // js applyStreamedOutput: deltas from a stream joined mid-message
+        // start partway, behind what the message shows; it keeps its copy
+        // until they catch up.
+        if isBehind(response, blockText(target, .text)) { return state }
         if let textIndex = content.firstIndex(where: { $0.type == .text }) {
             content[textIndex].text = response
         } else {
