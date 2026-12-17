@@ -248,6 +248,13 @@ public struct SandboxesAPI: Sendable {
         try await client.decode(client.send(client.request("sandboxes", body: data)))
     }
 
+    /// PATCH /sandboxes/{id}: change a sandbox's settings; the fields given
+    /// change, the rest stay. `keepDisk: false` on a stopped sandbox drops
+    /// the disk it keeps.
+    public func update(_ id: String, _ data: UpdateSandboxRequest) async throws -> SandboxDTO {
+        try await client.decode(client.send(client.request("sandboxes/\(id)", method: "PATCH", body: data)))
+    }
+
     /// POST /sandboxes/{id}/start: start a stopped sandbox. Its remote is the same.
     public func start(_ id: String) async throws -> SandboxDTO {
         try await client.decode(client.send(client.request("sandboxes/\(id)/start")))
@@ -256,12 +263,15 @@ public struct SandboxesAPI: Sendable {
     /// POST /sandboxes/{id}/stop. The record and its remote stay. A plain
     /// stop lets running commands finish, for up to 2 minutes, and refuses
     /// new ones meanwhile; `force: true` stops it at once, ending them.
-    public func stop(_ id: String, force: Bool = false) async throws -> SandboxDTO {
+    /// `keepDisk` sets whether this and later stops keep the disk (nil: the
+    /// sandbox's setting holds).
+    public func stop(_ id: String, force: Bool = false, keepDisk: Bool? = nil) async throws -> SandboxDTO {
         client.sandboxRemoteIds[id] = nil
         // A plain stop sends no body.
-        // TODO: use the generated StopSandboxRequest once Types.swift has it.
         var req = client.request("sandboxes/\(id)/stop")
-        if force { req = try client.request("sandboxes/\(id)/stop", body: ["force": true]) }
+        if force || keepDisk != nil {
+            req = try client.request("sandboxes/\(id)/stop", body: StopSandboxRequest(force: force ? true : nil, keepDisk: keepDisk))
+        }
         return try await client.decode(client.send(req))
     }
 
