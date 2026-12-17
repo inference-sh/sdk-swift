@@ -124,6 +124,20 @@ final class SandboxesTests: XCTestCase {
         XCTAssertEqual(cred?["mode"] as? String, "ask")
     }
 
+    func testStopSendsKeepDiskAndUpdatePatches() async throws {
+        let c = client([Self.data(Self.sandbox(status: "stopped", desired: "stopped")),
+                        Self.data(Self.sandbox(status: "stopped", desired: "stopped")),
+                        Self.data(Self.sandbox(status: "stopped", desired: "stopped"))])
+        _ = try await c.sandboxes.stop("sb1", keepDisk: false)
+        _ = try await c.sandboxes.stop("sb1", force: true, keepDisk: true)
+        _ = try await c.sandboxes.update("sb1", UpdateSandboxRequest(keepDisk: true))
+        XCTAssertEqual(body(0) as NSDictionary, ["keep_disk": false] as NSDictionary)
+        XCTAssertEqual(body(1) as NSDictionary, ["force": true, "keep_disk": true] as NSDictionary)
+        XCTAssertEqual(StubProtocol.recorded[2].request.httpMethod, "PATCH")
+        XCTAssertEqual(StubProtocol.recorded[2].path, "/sandboxes/sb1")
+        XCTAssertEqual(body(2) as NSDictionary, ["keep_disk": true] as NSDictionary)
+    }
+
     func testExecStartsTheRunAndFollowsIt() async throws {
         let c = client([Self.data(Self.sandbox()), Self.data(Self.run("ex1", "queued")),
                         Self.data(Self.run("ex1", "running")), Self.data(Self.run("ex1", "exited", exitCode: 0, lastSeq: 2)),

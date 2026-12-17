@@ -441,9 +441,9 @@ public final class Sandbox: @unchecked Sendable {
     /// commands finish first, for up to 2 minutes; `force: true` stops it at
     /// once, ending them.
     @discardableResult
-    public func stop(force: Bool = false) async throws -> Sandbox {
+    public func stop(force: Bool = false, keepDisk: Bool? = nil) async throws -> Sandbox {
         let id = self.id
-        set(try await call("stopping sandbox \(id)") { try await api.stop(id, force: force) })
+        set(try await call("stopping sandbox \(id)") { try await api.stop(id, force: force, keepDisk: keepDisk) })
         return self
     }
 
