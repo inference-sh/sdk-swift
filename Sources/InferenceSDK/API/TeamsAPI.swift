@@ -30,7 +30,9 @@ public struct TeamsAPI: Sendable {
         try await client.decode(client.send(client.request("me", method: "GET")))
     }
 
-    /// GET /teams: the teams the user belongs to.
+    /// GET /teams: the teams the user belongs to (personal and shared), each
+    /// with the caller's `role` and its org's name: the workspaces a client
+    /// may name in `InferenceClient.teamId`.
     public func list() async throws -> [TeamDTO] {
         try await client.decode(client.send(client.request("teams", method: "GET")))
     }

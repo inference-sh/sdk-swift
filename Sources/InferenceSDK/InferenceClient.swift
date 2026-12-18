@@ -14,6 +14,14 @@ public enum InferenceError: Error, LocalizedError, Sendable {
     /// was being read, `path` the field (`items[0].version.tools[0].mcp.credential_id`).
     case decoding(type: String, path: String, reason: String)
 
+    /// 403 `workspace_not_member`: the request named (`InferenceClient.teamId`)
+    /// a workspace the account may not act as, or no longer may. The
+    /// credential itself stands.
+    public var isWorkspaceNotMember: Bool {
+        guard case .http(403, _) = self else { return false }
+        return problem?.code == ErrorCode.workspaceNotMember.rawValue
+    }
+
     /// The RFC 9457 problem details of an HTTP error, when the API sent them.
     public var problem: (code: String?, title: String?, detail: String?)? {
         guard case .http(_, let body) = self,
@@ -67,6 +75,16 @@ public struct InferenceClient: Sendable {
     /// person's own sessions; anything else, this default included, as the
     /// API.
     public var clientSource = "inference-sdk-swift"
+    /// The workspace (team id) requests act in, sent as `X-Team-ID` on every
+    /// API request and stream; nil sends none, and the credential acts as
+    /// its own team. Which credentials honor it is the API's rule: a sign-in
+    /// of the platform's own apps (maku's OAuth token) acts in any workspace
+    /// its person belongs to and is refused (403 `workspace_not_member`,
+    /// `InferenceError.isWorkspaceNotMember`) in any other; a CLI login and a
+    /// device-auth key too; an API key made by hand and other OAuth clients
+    /// stay on their own team whatever it says. `teams.list()` lists the
+    /// workspaces. A client per workspace: copies are independent.
+    public var teamId: String?
     /// Each sandbox's remote id, as `sandboxes.exec` last found it. A
     /// reference, so copies of the client share it (as the JS client's one
     /// SandboxesAPI does).
@@ -170,12 +188,19 @@ public struct InferenceClient: Sendable {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue(accept, forHTTPHeaderField: "Accept")
         req.setValue(clientSource, forHTTPHeaderField: "X-Client-Source")
+        setTeamHeader(&req)
         // One connection per call. A reused keep-alive connection that the
         // server has already closed surfaces as "connection reset" on the next
         // POST, and a POST is not safe to retry blindly.
         req.setValue("close", forHTTPHeaderField: "Connection")
         req.timeoutInterval = 300
         return req
+    }
+
+    /// `X-Team-ID` from `teamId`, on requests to the API (built by
+    /// `request` or by hand for a stream).
+    func setTeamHeader(_ req: inout URLRequest) {
+        if let teamId, !teamId.isEmpty { req.setValue(teamId, forHTTPHeaderField: "X-Team-ID") }
     }
 
     /// GET with query items, URLComponents-encoded. One builder for every
