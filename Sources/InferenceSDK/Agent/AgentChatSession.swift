@@ -54,6 +54,9 @@ public final class AgentChatSession {
     public var agent: String
     private let streamEnabled: Bool
     private var streamTask: Task<Void, Never>?
+    /// The poll after a stream ended mid-turn (`pollUntilIdle`); cancelled
+    /// with the stream.
+    private var pollTask: Task<Void, Never>?
     private var prevChatWasBusy = false
 
     public init(client: InferenceClient, agent: String, streamEnabled: Bool = true) {
@@ -272,6 +275,8 @@ public final class AgentChatSession {
     private func streamChat(_ id: String) {
         streamTask?.cancel()
         streamTask = nil
+        pollTask?.cancel()
+        pollTask = nil
         setConnection(.connecting)
 
         streamTask = Task { [weak self] in
@@ -336,7 +341,7 @@ public final class AgentChatSession {
     /// or when the session moved to another chat meanwhile.
     @discardableResult
     private func resync(_ id: String) async -> ChatDTO? {
-        guard let loaded = try? await loadChat(id), state.chatId == id else { return nil }
+        guard let loaded = try? await loadChat(id), !Task.isCancelled, state.chatId == id else { return nil }
         var messages = state.messages
         for message in loaded.chat.chatMessages ?? [] {
             if let index = messages.firstIndex(where: { $0.id == message.id }) {
@@ -357,10 +362,11 @@ public final class AgentChatSession {
     /// starts (a send, refresh), the session moves to another chat or is
     /// released.
     private func pollUntilIdle(_ id: String, every interval: UInt64 = 3_000_000_000) {
-        Task { [weak self] in
+        pollTask?.cancel()
+        pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: interval)
-                guard let self, self.streamTask == nil, self.state.chatId == id else { return }
+                guard !Task.isCancelled, let self, self.streamTask == nil, self.state.chatId == id else { return }
                 if let chat = await self.resync(id), !chat.isBusy {
                     if self.streamTask == nil { self.setConnection(.idle) }
                     return
@@ -450,6 +456,8 @@ public final class AgentChatSession {
     private func stopStream() {
         streamTask?.cancel()
         streamTask = nil
+        pollTask?.cancel()
+        pollTask = nil
         setConnection(.idle)
     }
 
