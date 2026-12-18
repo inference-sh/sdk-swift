@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+A chat's background jobs: `client.chats.agentJobs(chatId)` (GET /chats/{id}/agent-jobs, at most fifty, running first) and `client.chats.stopAgentJob(id)` (POST /agent-jobs/{id}/stop, by the full id). Added types `AgentJobDTO`, `AgentJobsResponse`, `AgentJobKind` and `AgentJobStatus` (api 77b261ef3), and the field `OAuthAuthorizeInfoResponse.appAttested`. `SandboxFileTransferDTO.run` stays `SandboxExecRun` by hand.
+
 Types matching api-v1769 (api 0339199ab). Added types `WebHandoffRequest`, `WebHandoffResponse`, `WebHandoffRedeemRequest` and `WebHandoffRedeemResponse` (web handoff), `ExecRunDTO`, `ExecRequestedBy`, `BountyClaimStatus`, `AuthMethodLookupToken`, `ChatProjectRequest` and `PinsOrderRequest`. Added fields: `ChatDTO.agentDraftId` and `ChatAgentDTO.agentDraftId`, `TaskDTO.workerImage`, `affinityOwner` and `isolationKey`, `SandboxDTO.imageManifest`, `AppSandbox.runsUserCode`, `BountyProgramDTO.requiresReview`, `BountySubmissionDTO.status`, `reviewedBy`, `reviewedAt` and `reviewNote`, `SecretFieldConfig.loginOnly`, `AuthMethod.refreshNarrows`, `AuthMethodLookup.token`, and `EngineCapability.isolationKey`. No types removed.
 
 `ExecRunStatus` is now the generated type (same values; `isTerminal` stays, as an extension in SandboxesAPI.swift). `SandboxFileTransferDTO.run` stays `SandboxExecRun` by hand in place of the generated `ExecRunDTO`. `BountySubmissionDTO.init` takes a `status`.

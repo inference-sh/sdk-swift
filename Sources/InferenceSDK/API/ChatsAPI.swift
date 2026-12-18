@@ -54,6 +54,23 @@ public struct ChatsAPI: Sendable {
         _ = try await client.send(client.request("chats/\(chatId)/stop"))
     }
 
+    /// GET /chats/{id}/agent-jobs: the chat's background jobs (work its
+    /// agent started and no longer waits on), at most fifty, the running ones
+    /// first and the newest first within each. A job the list does not hold
+    /// has ended, unless fifty of the chat's jobs are running.
+    public func agentJobs(_ chatId: String) async throws -> [AgentJobDTO] {
+        let page: AgentJobsResponse = try await client.decode(client.send(client.request("chats/\(chatId)/agent-jobs", method: "GET")))
+        return page.jobs ?? []
+    }
+
+    /// POST /agent-jobs/{id}/stop, by the job's full id (`AgentJobDTO.id`,
+    /// not its short id). A job that had already ended comes back as it
+    /// ended. A person's stop leaves a note the agent reads at its next turn.
+    @discardableResult
+    public func stopAgentJob(_ jobId: String) async throws -> AgentJobDTO {
+        try await client.decode(client.send(client.request("agent-jobs/\(jobId)/stop")))
+    }
+
     /// POST /chats/messages/{id}/cancel: cancel a queued message.
     public func cancelMessage(_ messageId: String) async throws {
         _ = try await client.send(client.request("chats/messages/\(messageId)/cancel"))
