@@ -1310,6 +1310,89 @@ public struct CoreAppConfigInput: Codable, Sendable {
     }
 }
 
+/// AgentJobDTO is a background job of a chat as the app shows it: work the
+/// chat's agent started and no longer waits on (GET /chats/{id}/agent-jobs,
+/// POST /agent-jobs/{id}/stop). It carries no result: that reaches the chat
+/// as a message when the job ends.
+public struct AgentJobDTO: Codable, Sendable {
+    public var id: String
+    /// ShortID is the id the agent knows the job by: what its tool calls
+    /// return and take as agent_job_id.
+    public var shortId: String
+    /// ChatID is the chat that started the job and receives its result.
+    public var chatId: String
+    public var kind: AgentJobKind
+    public var status: AgentJobStatus
+    /// Description is what the job is doing, on one line.
+    public var description: String
+    /// ResourceID is what the job wraps, by ResourceType: an agent job's
+    /// sub-chat ("chat"), an app job's task ("task"), an exec job's exec
+    /// run ("exec_run").
+    public var resourceId: String
+    public var resourceType: String
+    /// ToolInvocationID is the tool call that started the job.
+    public var toolInvocationId: String
+    public var startedAt: String
+    public var endedAt: String?
+
+    public init(
+        id: String = "",
+        shortId: String = "",
+        chatId: String = "",
+        kind: AgentJobKind,
+        status: AgentJobStatus,
+        description: String = "",
+        resourceId: String = "",
+        resourceType: String = "",
+        toolInvocationId: String = "",
+        startedAt: String = "",
+        endedAt: String? = nil
+    ) {
+        self.id = id
+        self.shortId = shortId
+        self.chatId = chatId
+        self.kind = kind
+        self.status = status
+        self.description = description
+        self.resourceId = resourceId
+        self.resourceType = resourceType
+        self.toolInvocationId = toolInvocationId
+        self.startedAt = startedAt
+        self.endedAt = endedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id = "id"
+        case shortId = "short_id"
+        case chatId = "chat_id"
+        case kind = "kind"
+        case status = "status"
+        case description = "description"
+        case resourceId = "resource_id"
+        case resourceType = "resource_type"
+        case toolInvocationId = "tool_invocation_id"
+        case startedAt = "started_at"
+        case endedAt = "ended_at"
+    }
+}
+
+/// AgentJobsResponse is GET /chats/{id}/agent-jobs: the chat's background
+/// jobs, the running ones first and the newest first within each, the first
+/// fifty.
+public struct AgentJobsResponse: Codable, Sendable {
+    public var jobs: [AgentJobDTO]?
+
+    public init(
+        jobs: [AgentJobDTO]? = nil
+    ) {
+        self.jobs = jobs
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case jobs = "jobs"
+    }
+}
+
 /// AgentRequirementSourceKind is what in an agent needs a login.
 public struct AgentRequirementSourceKind: RawRepresentable, Codable, Hashable, Sendable {
     public let rawValue: String
@@ -14802,6 +14885,13 @@ public struct OAuthAuthorizeInfoResponse: Codable, Sendable {
     /// request (X-Team-ID). The workspace picked on the consent page is the
     /// one it starts in. The consent page says so.
     public var allWorkspaces: Bool?
+    /// AppAttested: this browser holds an authorize request for this client,
+    /// redirect_uri, code_challenge and scope (all four query parameters)
+    /// that the app proved with App Attest at GET /oauth/authorize. The
+    /// consent page approves it without asking: its form posts the request
+    /// as it came (the scope query parameter, the workspace it named) and
+    /// the approval takes no step-up. Absent for any other request.
+    public var appAttested: Bool?
 
     public init(
         clientName: String = "",
@@ -14814,7 +14904,8 @@ public struct OAuthAuthorizeInfoResponse: Codable, Sendable {
         stepUpAction: StepUpAction? = nil,
         stepUpTarget: String? = nil,
         alreadyGranted: [Scope]? = nil,
-        allWorkspaces: Bool? = nil
+        allWorkspaces: Bool? = nil,
+        appAttested: Bool? = nil
     ) {
         self.clientName = clientName
         self.clientType = clientType
@@ -14827,6 +14918,7 @@ public struct OAuthAuthorizeInfoResponse: Codable, Sendable {
         self.stepUpTarget = stepUpTarget
         self.alreadyGranted = alreadyGranted
         self.allWorkspaces = allWorkspaces
+        self.appAttested = appAttested
     }
 
     enum CodingKeys: String, CodingKey {
@@ -14841,6 +14933,7 @@ public struct OAuthAuthorizeInfoResponse: Codable, Sendable {
         case stepUpTarget = "step_up_target"
         case alreadyGranted = "already_granted"
         case allWorkspaces = "all_workspaces"
+        case appAttested = "app_attested"
     }
 }
 
@@ -19471,6 +19564,34 @@ public struct A2UISurface: Codable, Sendable {
         case components = "components"
         case dataModel = "dataModel"
     }
+}
+
+/// AgentJobKind is what a background job wraps: the run it started and no
+/// longer waits on.
+public struct AgentJobKind: RawRepresentable, Codable, Hashable, Sendable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+
+    /// AgentJobKindAgent is a sub-agent: the job's resource is its sub-chat.
+    public static let agent = AgentJobKind(rawValue: "agent")
+    /// AgentJobKindApp is an app run: the job's resource is its task.
+    public static let app = AgentJobKind(rawValue: "app")
+    /// AgentJobKindExec is a command on a remote: the job's resource is its
+    /// exec run.
+    public static let exec = AgentJobKind(rawValue: "exec")
+}
+
+/// AgentJobStatus is where a background job stands. A job starts running and
+/// ends once, in one of the other four.
+public struct AgentJobStatus: RawRepresentable, Codable, Hashable, Sendable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+
+    public static let running = AgentJobStatus(rawValue: "running")
+    public static let completed = AgentJobStatus(rawValue: "completed")
+    public static let failed = AgentJobStatus(rawValue: "failed")
+    public static let cancelled = AgentJobStatus(rawValue: "cancelled")
+    public static let timedOut = AgentJobStatus(rawValue: "timed_out")
 }
 
 /// DeadRunReason is why an ended agent run counts as dead: what happened.
