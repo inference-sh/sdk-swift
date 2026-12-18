@@ -9350,6 +9350,12 @@ public struct ErrorCode: RawRepresentable, Codable, Hashable, Sendable {
     /// team they are not a member of without a live impersonation grant.
     /// Clients stop viewing as the team on it.
     public static let impersonationReasonRequired = ErrorCode(rawValue: "impersonation_reason_required")
+    /// ErrorCodeWorkspaceNotMember (403): an app's token that may act in any
+    /// of its person's workspaces (X-Team-ID) named one they may not act as:
+    /// not a member, removed, or the workspace archived or suspended. The
+    /// token itself stands; a client goes back to a workspace it lists (GET
+    /// /teams), or sends no X-Team-ID for the one it signed in to.
+    public static let workspaceNotMember = ErrorCode(rawValue: "workspace_not_member")
     public static let mcpAuthExpired = ErrorCode(rawValue: "mcp_auth_expired")
     /// ErrorCodeMCPInsufficientScope (403): a connected MCP server refused
     /// its login for want of a scope (RFC 6750 insufficient_scope). The

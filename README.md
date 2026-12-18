@@ -128,6 +128,19 @@ let client = InferenceClient(auth: BackendTokens())
 
 `bearerToken` is called for every request and every stream (re)connect. After a 401 the client calls it once with `forceRefresh: true` and retries if the token changed. Presigned upload URLs and output file downloads never receive the token.
 
+### Workspaces
+
+`client.teams.list()` lists the workspaces (personal and team) the signed-in person belongs to, with their `role`. `client.teamId` names the one requests act in: it is sent as `X-Team-ID` on every request and on the chat stream. With `teamId` nil, the credential acts in its own team.
+
+```swift
+let workspaces = try await client.teams.list()
+var acme = client
+acme.teamId = workspaces.first { $0.username == "acme" }?.id
+let chats = try await acme.chats.list()
+```
+
+Each copy of the client has its own `teamId`. Not every credential can switch workspaces. These can: a sign-in of the platform's own apps (the maku app's OAuth token), a CLI login and a device-auth key. These always act in their own team: an API key created by hand and another app's OAuth token. If a request names a workspace the person may not act in, it fails with 403 `workspace_not_member` (`InferenceError.isWorkspaceNotMember`). The credential is still good after that error.
+
 ## Quick Start
 
 ```swift

@@ -7,6 +7,14 @@ import Combine
 // The README's code, compiled (never run) so the examples can't drift from
 // the API. Keep in sync when either changes.
 private enum ReadmeExamples {
+    static func workspaces(client: InferenceClient) async throws {
+        let workspaces = try await client.teams.list()
+        var acme = client
+        acme.teamId = workspaces.first { $0.username == "acme" }?.id
+        let chats = try await acme.chats.list()
+        _ = chats
+    }
+
     static func tasks(client: InferenceClient, taskId: String, imageData: Data) async throws {
         let task = try await client.tasks.run(ApiAppRunRequest(
             app: "infsh/flux-schnell",
