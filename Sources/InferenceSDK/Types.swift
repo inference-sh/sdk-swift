@@ -19582,13 +19582,16 @@ public struct AgentJobKind: RawRepresentable, Codable, Hashable, Sendable {
 }
 
 /// AgentJobStatus is where a background job stands. A job starts running and
-/// ends once, in one of the other four.
+/// ends once, in one of the others.
 public struct AgentJobStatus: RawRepresentable, Codable, Hashable, Sendable {
     public let rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }
 
     public static let running = AgentJobStatus(rawValue: "running")
     public static let completed = AgentJobStatus(rawValue: "completed")
+    /// AgentJobStatusPartial: the sub-agent reported back that it did part
+    /// of what it was asked (finish with status partial).
+    public static let partial = AgentJobStatus(rawValue: "partial")
     public static let failed = AgentJobStatus(rawValue: "failed")
     public static let cancelled = AgentJobStatus(rawValue: "cancelled")
     public static let timedOut = AgentJobStatus(rawValue: "timed_out")
@@ -21148,6 +21151,8 @@ public struct ChatBackgroundEvent: Codable, Sendable {
     /// started here (models.AgentJob), not work a harness left running;
     /// TaskID then carries the same id.
     public var agentJobId: String?
+    /// AgentJobKind is what the job wrapped, set with AgentJobID.
+    public var agentJobKind: AgentJobKind?
 
     public init(
         taskId: String = "",
@@ -21156,7 +21161,8 @@ public struct ChatBackgroundEvent: Codable, Sendable {
         status: BackgroundStatus,
         exitCode: Int? = nil,
         toolInvocationId: String? = nil,
-        agentJobId: String? = nil
+        agentJobId: String? = nil,
+        agentJobKind: AgentJobKind? = nil
     ) {
         self.taskId = taskId
         self.kind = kind
@@ -21165,6 +21171,7 @@ public struct ChatBackgroundEvent: Codable, Sendable {
         self.exitCode = exitCode
         self.toolInvocationId = toolInvocationId
         self.agentJobId = agentJobId
+        self.agentJobKind = agentJobKind
     }
 
     enum CodingKeys: String, CodingKey {
@@ -21175,6 +21182,7 @@ public struct ChatBackgroundEvent: Codable, Sendable {
         case exitCode = "exit_code"
         case toolInvocationId = "tool_invocation_id"
         case agentJobId = "agent_job_id"
+        case agentJobKind = "agent_job_kind"
     }
 }
 
@@ -24103,6 +24111,7 @@ public struct BackgroundStatus: RawRepresentable, Codable, Hashable, Sendable {
     public let rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }
 
+    public static let backgroundPartial = BackgroundStatus(rawValue: "partial")
     public static let backgroundCompleted = BackgroundStatus(rawValue: "completed")
     public static let backgroundFailed = BackgroundStatus(rawValue: "failed")
     public static let backgroundCancelled = BackgroundStatus(rawValue: "cancelled")
