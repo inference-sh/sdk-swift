@@ -14797,6 +14797,11 @@ public struct OAuthAuthorizeInfoResponse: Codable, Sendable {
     /// page shows those as already granted and the rest as new. Empty for a
     /// client with no live grant.
     public var alreadyGranted: [Scope]?
+    /// AllWorkspaces: the client is one of the platform's own apps whose
+    /// token may act in every workspace the person belongs to, picked per
+    /// request (X-Team-ID). The workspace picked on the consent page is the
+    /// one it starts in. The consent page says so.
+    public var allWorkspaces: Bool?
 
     public init(
         clientName: String = "",
@@ -14808,7 +14813,8 @@ public struct OAuthAuthorizeInfoResponse: Codable, Sendable {
         stepUpRequired: Bool = false,
         stepUpAction: StepUpAction? = nil,
         stepUpTarget: String? = nil,
-        alreadyGranted: [Scope]? = nil
+        alreadyGranted: [Scope]? = nil,
+        allWorkspaces: Bool? = nil
     ) {
         self.clientName = clientName
         self.clientType = clientType
@@ -14820,6 +14826,7 @@ public struct OAuthAuthorizeInfoResponse: Codable, Sendable {
         self.stepUpAction = stepUpAction
         self.stepUpTarget = stepUpTarget
         self.alreadyGranted = alreadyGranted
+        self.allWorkspaces = allWorkspaces
     }
 
     enum CodingKeys: String, CodingKey {
@@ -14833,6 +14840,7 @@ public struct OAuthAuthorizeInfoResponse: Codable, Sendable {
         case stepUpAction = "step_up_action"
         case stepUpTarget = "step_up_target"
         case alreadyGranted = "already_granted"
+        case allWorkspaces = "all_workspaces"
     }
 }
 
