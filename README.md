@@ -102,6 +102,22 @@ webView.load(URLRequest(url: URL(string: handoff.url)!))   // open as is
 
 Rules (single-use 60 s code, never cached or logged, 403 cases): `webHandoff(redirectTo:)` in [Sources/InferenceSDK/Auth/WebHandoff.swift](Sources/InferenceSDK/Auth/WebHandoff.swift).
 
+#### Step-up
+
+Some routes ask the person to confirm it is them: 403 `otp_required`, with `meta` naming the action (`StepUpChallenge`). Set `client.stepUp` to answer it: the handler asks the person for a passkey or an authenticator code, verifies it with the API, and returns the token; the SDK sends the refused request again once with `X-Step-Up`. A second refusal, or an error the handler throws, goes to the caller.
+
+```swift
+struct Confirm: InferenceStepUpHandler {
+    func stepUp(_ challenge: StepUpChallenge, client: InferenceClient) async throws -> StepUpAnswer {
+        let token = try await askThePerson(challenge, client)   // POST /auth/otp/verify
+        return .token(token)
+    }
+}
+client.stepUp = Confirm()
+```
+
+`client.call(method, path, body:)` calls an endpoint the SDK has no typed method for, with the client's auth. `InferenceClient.scopes(baseURL:)` reads the scope catalogue (GET /scopes, no credential), including the sign-in preset `loginPreset`.
+
 #### Device flow
 
 For devices without a browser (a watch, a CLI), the user approves on another device:
