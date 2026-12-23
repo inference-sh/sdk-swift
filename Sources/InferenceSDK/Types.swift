@@ -8793,6 +8793,11 @@ public struct EngineCapability: RawRepresentable, Codable, Hashable, Sendable {
     /// code (AppSandbox.RunsUserCode) requires it (Task.Requires): any
     /// other engine would give it the app's shared dirs.
     public static let isolationKey = EngineCapability(rawValue: "isolation_key")
+    /// EngineCapabilitySandboxPause: the engine's boxd pauses a box to a
+    /// memory snapshot on the same host and resumes it with its processes
+    /// alive (sandbox_pause, sandbox_resume; Firecracker only). Its paused
+    /// boxes hold no CPU or RAM of its capacity.
+    public static let sandboxPause = EngineCapability(rawValue: "sandbox_pause")
 }
 
 /// EngineCapabilities is a set of capabilities, kept as a list. Nil and
@@ -9451,9 +9456,12 @@ public struct ErrorCode: RawRepresentable, Codable, Hashable, Sendable {
     /// (403): only a CLI login may ask to be elevated. AdminRequired (403):
     /// only a platform admin may ask for or grant one. SameAdminRequired
     /// (403): the elevation was asked for by another account.
-    /// BrowserSessionRequired (403): only the admin's own browser sign-in
-    /// grants one, and only the person's own browser sign-in changes how the
-    /// account is signed into (authenticator enrollment, RequireBrowserSession).
+    /// BrowserSessionRequired (403): only the admin's own sign-in (the
+    /// browser's, or an attested token of the platform's own apps) grants
+    /// one, and only the person's own sign-in changes how the account is
+    /// signed into (authenticator enrollment, RequirePersonSignIn) or proves
+    /// a step-up: any other credential is told to sign in on the web app (an
+    /// own app's unattested token: in the app).
     /// InvalidTTL (400): the elevation asked for a window outside
     /// models.AdminElevationMinTTL..admin.elevation.max_ttl.
     /// AdminScopesNotApproved (403): a platform admin's CLI login was approved
@@ -15474,6 +15482,11 @@ public struct SandboxStatus: RawRepresentable, Codable, Hashable, Sendable {
     public static let stopping = SandboxStatus(rawValue: "stopping")
     public static let stopped = SandboxStatus(rawValue: "stopped")
     public static let failed = SandboxStatus(rawValue: "failed")
+    /// Pause keeps the box on its engine as a memory snapshot: its CPU and
+    /// RAM are released, its disk, network and processes kept.
+    public static let pausing = SandboxStatus(rawValue: "pausing")
+    public static let paused = SandboxStatus(rawValue: "paused")
+    public static let resuming = SandboxStatus(rawValue: "resuming")
 }
 
 /// SandboxDesiredState is what the owner asked for; the reconciler moves the
@@ -15485,6 +15498,9 @@ public struct SandboxDesiredState: RawRepresentable, Codable, Hashable, Sendable
     public static let sandboxDesiredRunning = SandboxDesiredState(rawValue: "running")
     public static let sandboxDesiredStopped = SandboxDesiredState(rawValue: "stopped")
     public static let sandboxDesiredDeleted = SandboxDesiredState(rawValue: "deleted")
+    /// SandboxDesiredPaused: paused on its engine (POST
+    /// /sandboxes/{id}/pause, or an idle pause).
+    public static let sandboxDesiredPaused = SandboxDesiredState(rawValue: "paused")
 }
 
 /// StartSandboxRequest is POST /sandboxes/{id}/start; the body is optional.
@@ -15583,6 +15599,13 @@ public struct CreateSandboxRequest: Codable, Sendable {
     /// agent's sandbox_create makes takes the agent's
     /// (AgentVersionDTO.APIScopes) instead.
     public var apiScopes: [Scope]?
+    /// Image is which of the platform's sandbox images the box boots: unset
+    /// (the sandbox image, images.sandbox) or "desktop" (the sandbox image
+    /// with a desktop: Xfce, Chromium, noVNC on port 6080;
+    /// images.sandbox_desktop). A sandbox keeps it across upgrade_image,
+    /// snapshots and forks. With from_snapshot_id it must match the
+    /// snapshot's, or be left unset.
+    public var image: SandboxImage?
 
     public init(
         name: String = "",
@@ -15594,7 +15617,8 @@ public struct CreateSandboxRequest: Codable, Sendable {
         idleTimeoutSeconds: Int? = nil,
         fromSnapshotId: String? = nil,
         keepDisk: Bool? = nil,
-        apiScopes: [Scope]? = nil
+        apiScopes: [Scope]? = nil,
+        image: SandboxImage? = nil
     ) {
         self.name = name
         self.vcpus = vcpus
@@ -15606,6 +15630,7 @@ public struct CreateSandboxRequest: Codable, Sendable {
         self.fromSnapshotId = fromSnapshotId
         self.keepDisk = keepDisk
         self.apiScopes = apiScopes
+        self.image = image
     }
 
     enum CodingKeys: String, CodingKey {
@@ -15619,7 +15644,21 @@ public struct CreateSandboxRequest: Codable, Sendable {
         case fromSnapshotId = "from_snapshot_id"
         case keepDisk = "keep_disk"
         case apiScopes = "api_scopes"
+        case image = "image"
     }
+}
+
+/// SandboxImage is which of the platform's sandbox images a sandbox boots.
+public struct SandboxImage: RawRepresentable, Codable, Hashable, Sendable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+
+    /// SandboxImageDefault (unset) is the sandbox image (images.sandbox,
+    /// else SANDBOX_IMAGE).
+    public static let `default` = SandboxImage(rawValue: "")
+    /// SandboxImageDesktop is the sandbox image with a desktop
+    /// (images.sandbox_desktop).
+    public static let desktop = SandboxImage(rawValue: "desktop")
 }
 
 /// UpdateSandboxRequest is PATCH /sandboxes/{id}: the fields to change,
@@ -15725,6 +15764,23 @@ public struct SandboxDTO: Codable, Sendable {
     /// tools and versions, what it leaves out), as the engine read it from
     /// the image; absent until a box of it has run on an engine that sends it.
     public var imageManifest: JSONValue?
+    /// PausedAt is when the paused sandbox's box was paused, and
+    /// PauseExpiresAt when its memory goes: it then stops (its disk kept 7
+    /// days with keep_disk, else dropped). Both absent unless paused.
+    public var pausedAt: String?
+    public var pauseExpiresAt: String?
+    /// PausedMemoryBytes is what the paused box's memory file holds on its
+    /// engine's disk. Recorded, not billed.
+    public var pausedMemoryBytes: Int?
+    /// ProcessesLostAt is when a resume could not restore the box's memory
+    /// (its engine gone, the snapshot lost or not loaded) and the sandbox
+    /// started cold instead; status_reason says so too. Cleared at the
+    /// next pause.
+    public var processesLostAt: String?
+    /// PauseFailedAt is when its last pause failed: the box ran on, and an
+    /// idle sandbox is stopped rather than paused again. Cleared at the
+    /// next pause, and at a new start.
+    public var pauseFailedAt: String?
 
     public init(
         id: String = "",
@@ -15758,7 +15814,12 @@ public struct SandboxDTO: Codable, Sendable {
         idleTimeoutSeconds: Int = 0,
         lastActivityAt: String? = nil,
         apiScopes: [Scope]? = nil,
-        imageManifest: JSONValue? = nil
+        imageManifest: JSONValue? = nil,
+        pausedAt: String? = nil,
+        pauseExpiresAt: String? = nil,
+        pausedMemoryBytes: Int? = nil,
+        processesLostAt: String? = nil,
+        pauseFailedAt: String? = nil
     ) {
         self.id = id
         self.shortId = shortId
@@ -15792,6 +15853,11 @@ public struct SandboxDTO: Codable, Sendable {
         self.lastActivityAt = lastActivityAt
         self.apiScopes = apiScopes
         self.imageManifest = imageManifest
+        self.pausedAt = pausedAt
+        self.pauseExpiresAt = pauseExpiresAt
+        self.pausedMemoryBytes = pausedMemoryBytes
+        self.processesLostAt = processesLostAt
+        self.pauseFailedAt = pauseFailedAt
     }
 
     enum CodingKeys: String, CodingKey {
@@ -15827,6 +15893,11 @@ public struct SandboxDTO: Codable, Sendable {
         case lastActivityAt = "last_activity_at"
         case apiScopes = "api_scopes"
         case imageManifest = "image_manifest"
+        case pausedAt = "paused_at"
+        case pauseExpiresAt = "pause_expires_at"
+        case pausedMemoryBytes = "paused_memory_bytes"
+        case processesLostAt = "processes_lost_at"
+        case pauseFailedAt = "pause_failed_at"
     }
 }
 
@@ -15921,9 +15992,7 @@ public struct SandboxFileTransferDTO: Codable, Sendable {
     public var path: String
     @Indirect public var file: FileDTO?
     public var downloadUrl: String?
-    // TODO(models): the generated type is ExecRunDTO; it stays the hand
-    // SandboxExecRun until SandboxesAPI.swift moves to ExecRunDTO.
-    public var run: SandboxExecRun?
+    public var run: SandboxExecRun? // TODO(models): ExecRunDTO once SandboxesAPI moves
 
     public init(
         path: String = "",
@@ -16303,6 +16372,245 @@ public struct SandboxSnapshotStoreStatus: RawRepresentable, Codable, Hashable, S
 /// To expose a type to SDK consumers: reference it in this struct.
 public struct SDKTypes: Codable, Sendable {
     public init() {}
+}
+
+/// OTPStatusResponse is GET /auth/otp/status: for a pending sign-in (by
+/// challenge_token) or the session cookie, whether a second factor is
+/// asked for and which ones may answer, the default first.
+public struct OTPStatusResponse: Codable, Sendable {
+    public var required: Bool
+    public var verified: Bool
+    public var methods: [SecondFactor]?
+    public var reauthUntil: String?
+
+    public init(
+        required: Bool = false,
+        verified: Bool = false,
+        methods: [SecondFactor]? = nil,
+        reauthUntil: String? = nil
+    ) {
+        self.required = required
+        self.verified = verified
+        self.methods = methods
+        self.reauthUntil = reauthUntil
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case required = "required"
+        case verified = "verified"
+        case methods = "methods"
+        case reauthUntil = "reauth_until"
+    }
+}
+
+/// PasskeyAssertion is a finished WebAuthn assertion: the ceremony it
+/// answers and the credential the browser produced
+/// (PublicKeyCredential.toJSON()).
+public struct PasskeyAssertion: Codable, Sendable {
+    public var ceremonyId: String
+    public var credential: JSONValue
+
+    public init(
+        ceremonyId: String = "",
+        credential: JSONValue = .null
+    ) {
+        self.ceremonyId = ceremonyId
+        self.credential = credential
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case ceremonyId = "ceremony_id"
+        case credential = "credential"
+    }
+}
+
+/// VerifySecondFactorRequest is POST /auth/otp/verify: with a challenge
+/// token it finishes a pending sign-in, without one it re-authenticates the
+/// session cookie, or the sign-in of an own app's attested bearer token (its
+/// proof record). Method picks how; empty means the default offered. Code
+/// carries an authenticator, emailed or recovery code; Assertion a passkey
+/// (from an own app: an ASAuthorization assertion begun at
+/// /auth/passkey/assert/begin with the same token).
+public struct VerifySecondFactorRequest: Codable, Sendable {
+    public var challengeToken: String?
+    public var method: SecondFactor?
+    public var code: String?
+    @Indirect public var assertion: PasskeyAssertion?
+    /// Action, with the session cookie or an own app's token, asks for a step-up for that one
+    /// action (and Target, when the refusal named one) instead of a re-auth
+    /// window: the answer carries a single-use step_up_token the retried
+    /// request sends as X-Step-Up.
+    public var action: StepUpAction?
+    public var target: String?
+
+    public init(
+        challengeToken: String? = nil,
+        method: SecondFactor? = nil,
+        code: String? = nil,
+        assertion: PasskeyAssertion? = nil,
+        action: StepUpAction? = nil,
+        target: String? = nil
+    ) {
+        self.challengeToken = challengeToken
+        self.method = method
+        self.code = code
+        self.assertion = assertion
+        self.action = action
+        self.target = target
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case challengeToken = "challenge_token"
+        case method = "method"
+        case code = "code"
+        case assertion = "assertion"
+        case action = "action"
+        case target = "target"
+    }
+}
+
+/// StepUpRequiredMeta is the meta of the 403 otp_required a step-up answers
+/// with (problem type …/otp_required): the second factors that may answer
+/// it, the default first, and the action and target to verify for. The
+/// person proves one at POST /auth/otp/verify (VerifySecondFactorRequest
+/// with Action and Target) and sends the request again with the
+/// StepUpResponse's token as the X-Step-Up header. The browser's session
+/// cookie and an attested token of the platform's own apps are asked it;
+/// any other credential is refused with browser_session_required instead.
+public struct StepUpRequiredMeta: Codable, Sendable {
+    public var methods: [SecondFactor]?
+    public var action: StepUpAction
+    public var target: String?
+    /// StepUp is always true here: a re-auth's otp_required (or an admin
+    /// power or store refusal) carries no action and is answered by a
+    /// verify without one, which mints no token.
+    public var stepUp: Bool
+    /// CodeSent, for an account answered with an emailed code: whether this
+    /// refusal sent one (false: one for this action is already pending, or
+    /// codes were asked for too often: RetryAfter seconds until one may be).
+    public var codeSent: Bool?
+    public var retryAfter: Int?
+
+    public init(
+        methods: [SecondFactor]? = nil,
+        action: StepUpAction,
+        target: String? = nil,
+        stepUp: Bool = false,
+        codeSent: Bool? = nil,
+        retryAfter: Int? = nil
+    ) {
+        self.methods = methods
+        self.action = action
+        self.target = target
+        self.stepUp = stepUp
+        self.codeSent = codeSent
+        self.retryAfter = retryAfter
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case methods = "methods"
+        case action = "action"
+        case target = "target"
+        case stepUp = "step_up"
+        case codeSent = "code_sent"
+        case retryAfter = "retry_after"
+    }
+}
+
+/// StepUpResponse is POST /auth/otp/verify for a step-up: the token the
+/// retried request sends as the X-Step-Up header, good once, until
+/// ExpiresAt, for Action (and Target) only.
+public struct StepUpResponse: Codable, Sendable {
+    public var success: Bool
+    public var stepUpToken: String
+    public var action: StepUpAction
+    public var target: String?
+    public var expiresAt: String
+
+    public init(
+        success: Bool = false,
+        stepUpToken: String = "",
+        action: StepUpAction,
+        target: String? = nil,
+        expiresAt: String = ""
+    ) {
+        self.success = success
+        self.stepUpToken = stepUpToken
+        self.action = action
+        self.target = target
+        self.expiresAt = expiresAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case success = "success"
+        case stepUpToken = "step_up_token"
+        case action = "action"
+        case target = "target"
+        case expiresAt = "expires_at"
+    }
+}
+
+/// PasskeyAssertBeginRequest is POST /auth/passkey/assert/begin: for a
+/// pending sign-in (challenge_token), the session cookie, or an own app's
+/// attested bearer token (an empty body: a ceremony checked against the
+/// native origin https://<RP ID>).
+public struct PasskeyAssertBeginRequest: Codable, Sendable {
+    public var challengeToken: String?
+
+    public init(
+        challengeToken: String? = nil
+    ) {
+        self.challengeToken = challengeToken
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case challengeToken = "challenge_token"
+    }
+}
+
+/// PasskeyBeginResponse begins a ceremony: the options for
+/// navigator.credentials.create or .get (PublicKeyCredentialCreationOptions
+/// or RequestOptions in their JSON form) and the ceremony id the finish
+/// step echoes. The ceremony expires in five minutes.
+public struct PasskeyBeginResponse: Codable, Sendable {
+    public var ceremonyId: String
+    public var options: JSONValue
+
+    public init(
+        ceremonyId: String = "",
+        options: JSONValue = .null
+    ) {
+        self.ceremonyId = ceremonyId
+        self.options = options
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case ceremonyId = "ceremony_id"
+        case options = "options"
+    }
+}
+
+/// PasskeyRegisterFinishRequest is POST /auth/passkey/register/finish.
+public struct PasskeyRegisterFinishRequest: Codable, Sendable {
+    public var ceremonyId: String
+    public var name: String?
+    public var credential: JSONValue
+
+    public init(
+        ceremonyId: String = "",
+        name: String? = nil,
+        credential: JSONValue = .null
+    ) {
+        self.ceremonyId = ceremonyId
+        self.name = name
+        self.credential = credential
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case ceremonyId = "ceremony_id"
+        case name = "name"
+        case credential = "credential"
+    }
 }
 
 /// SecretDTO for API responses - VALUE IS NEVER EXPOSED
@@ -22890,6 +23198,11 @@ public struct RefRouteType: RawRepresentable, Codable, Hashable, Sendable {
     /// RefRouteTypeURL routes a site path to another (/docs/api-files →
     /// /docs/api/sdk/files). Alias and target are literal paths, not refs.
     public static let url = RefRouteType(rawValue: "url")
+    /// RefRouteTypeNamespace moves a whole namespace: alias "infsh", target
+    /// "maku". Every app, agent and skill ref under the alias resolves under
+    /// the target when no route of its own matches, and the alias stays
+    /// reserved so no team can take the old handle.
+    public static let namespace = RefRouteType(rawValue: "namespace")
 }
 
 public struct RefRouteMode: RawRepresentable, Codable, Hashable, Sendable {
@@ -23209,6 +23522,8 @@ public struct NotificationType: RawRepresentable, Codable, Hashable, Sendable {
     /// Form notifications, to a form's owner when the form asks for them
     public static let formSubmission = NotificationType(rawValue: "form_submission")
     public static let formDigest = NotificationType(rawValue: "form_digest")
+    /// Trigger notifications, to a trigger's owner
+    public static let triggerPaused = NotificationType(rawValue: "trigger_paused")
 }
 
 /// NotificationStatus represents the status of a notification
