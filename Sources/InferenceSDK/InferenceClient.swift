@@ -67,6 +67,13 @@ public struct InferenceClient: Sendable {
     /// (presigned storage, CDN downloads) are not the account's and are not
     /// reported either. Called on whatever task made the request.
     public var onFailure: (@Sendable (InferenceError) -> Void)?
+    /// Answers 403 `otp_required` (a step-up, or a re-auth an admin route
+    /// asks for) by asking the person to confirm it is them
+    /// (`InferenceStepUpHandler`); the request or stream connect is then
+    /// sent again once, with the `X-Step-Up` token when there is one. A
+    /// second refusal is thrown as it is: there is no loop. nil: the
+    /// refusal is thrown. Only requests to `baseURL`'s host are answered.
+    public var stepUp: (any InferenceStepUpHandler)?
     /// URLSession plumbing. Internal so tests can swap in a stub.
     var transport: HTTPTransport = .shared
     /// Sent as `X-Client-Source` on every API request: the app the requests
@@ -261,12 +268,40 @@ public struct InferenceClient: Sendable {
     func send(_ req: URLRequest, upload: Data? = nil, retries: Int = 0) async throws -> Data {
         guard carriesAuth(req) else { return try await sendRetrying(req, upload: upload, retries: retries) }
         do {
-            return try await sendAuthorized(req, upload: upload, retries: retries)
+            do {
+                return try await sendAuthorized(req, upload: upload, retries: retries)
+            } catch let error as InferenceError {
+                // A step-up the person answers is sent again once.
+                guard let retry = try await steppedUp(req, after: error) else { throw error }
+                return try await sendAuthorized(retry, upload: upload, retries: retries)
+            }
         } catch let error as InferenceError {
-            // Reported here, after the 401 retry, so a cured 401 never is.
+            // Reported here, after the 401 and step-up retries, so a cured
+            // refusal never is.
             if case .http = error { onFailure?(error) }
             throw error
         }
+    }
+
+    /// `req` to send again after `error`, when it is a 403 `otp_required`
+    /// that `stepUp` answered: with the token as `X-Step-Up` (a step-up),
+    /// or as it was (a re-auth). nil when there is nothing to answer: no
+    /// handler, another error, or `req` already carried a token. Callers
+    /// send the retry once and throw its refusal, so nothing loops. Throws
+    /// what the handler throws (cancelled).
+    func steppedUp(_ req: URLRequest, after error: InferenceError) async throws -> URLRequest? {
+        guard let stepUp, req.value(forHTTPHeaderField: StepUpChallenge.header) == nil,
+              let challenge = StepUpChallenge(error) else { return nil }
+        var plain = self
+        plain.stepUp = nil
+        var retry = req
+        switch try await stepUp.stepUp(challenge, client: plain) {
+        case .token(let token):
+            retry.setValue(token, forHTTPHeaderField: StepUpChallenge.header)
+        case .reauthenticated:
+            break
+        }
+        return retry
     }
 
     private func sendAuthorized(_ req: URLRequest, upload: Data?, retries: Int) async throws -> Data {
@@ -301,6 +336,15 @@ public struct InferenceClient: Sendable {
             let fresh = try await auth.bearerToken(forceRefresh: true)
             guard fresh != first else { throw reportedFailure(status, body) }
             req.setValue("Bearer \(fresh)", forHTTPHeaderField: "Authorization")
+            (stream, status, contentType) = try await startOrCancel(req)
+        }
+        if status == 403, stepUp != nil {
+            let error = InferenceError.http(status: status, body: String(try await errorBody(stream).prefix(2000)))
+            guard let retry = try await steppedUp(req, after: error) else {
+                onFailure?(error)
+                throw error
+            }
+            req = retry
             (stream, status, contentType) = try await startOrCancel(req)
         }
         guard (200..<300).contains(status) else {
