@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+`client.chats.moveToBackground(chatId, callId:)`: POST /chats/{id}/tool-invocations/{callId}/background (api-v1792 and later) moves a running sub-agent, app or remote_exec call to the background and returns the `AgentJobDTO` it became.
+
 ## 0.44.0
 
 Types matching api-v1799 (api 677460905), on top of the api-v1791 regen. GPU sandboxes: `CreateSandboxRequest.gpu` (whole GPUs, asked for as an app asks), `SandboxDTO.gpu`, `gpuModel` and `priceEstimate` (new type `SandboxPriceEstimate`), `SandboxLimitsDTO.gpusPerSandbox` and `bigDiskMaxMib`, `CapacitySandboxGPU`, `EngineCapacity.sandboxGpus`, `EngineCapacityPolicy.gpuSandboxes` and `EngineCapability.sandboxGPUs`. `SandboxLimitsDTO.gpusPerSandbox` is required, so decoding limits from an API older than api-v1799 fails. Sandbox pause: statuses `pausing`, `paused` and `resuming`, `SandboxDesiredState.sandboxDesiredPaused`, `SandboxDTO.pausedAt`, `pauseExpiresAt`, `pausedMemoryBytes`, `processesLostAt` and `pauseFailedAt`, and `EngineCapability.sandboxPause` and `sandboxRepauseDiff`. Desktop image: `SandboxImage` (`.default`, `.desktop`: Xfce, Chromium, noVNC on port 6080) on `CreateSandboxRequest.image`. Also `InternalToolsConfig.view` (api#2988), `ResourceImages.icon`, `NotificationType.triggerPaused` and `RefRouteType.namespace`. No types removed. `SandboxFileTransferDTO.run` stays `SandboxExecRun` by hand.

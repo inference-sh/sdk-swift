@@ -32,6 +32,19 @@ final class AgentJobsTests: XCTestCase {
         XCTAssertEqual(r.map { $0.request.httpMethod }, ["GET", "POST"])
     }
 
+    /// A running call moved to the background answers with the job it became.
+    func testMoveToBackground() async throws {
+        var client = InferenceClient(apiKey: "k")
+        let running = self.running
+        client.transport = StubProtocol.start { _, _ in .json(#"{"data":\#(running)}"#) }
+        let job = try await client.chats.moveToBackground("c1", callId: "ti1")
+        XCTAssertEqual(job.status, .running)
+        XCTAssertEqual(job.toolInvocationId, "ti1")
+        let r = StubProtocol.recorded
+        XCTAssertEqual(r.map(\.path), ["/chats/c1/tool-invocations/ti1/background"])
+        XCTAssertEqual(r.map { $0.request.httpMethod }, ["POST"])
+    }
+
     /// A chat with no jobs: the api's `jobs` is null or empty.
     func testEmptyList() async throws {
         var client = InferenceClient(apiKey: "k")
