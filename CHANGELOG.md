@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Types matching api-v1799 (api 677460905), on top of the api-v1791 regen. Added types `SandboxPriceEstimate` and `CapacitySandboxGPU` (GPU sandboxes). Added fields: `InternalToolsConfig.view` (api#2988), `CreateSandboxRequest.gpu`, `SandboxDTO.gpu`, `gpuModel` and `priceEstimate`, `SandboxLimitsDTO.gpusPerSandbox` and `bigDiskMaxMib`, `EngineCapacity.sandboxGpus`, `EngineCapacityPolicy.gpuSandboxes` and `ResourceImages.icon`. No types removed. `SandboxLimitsDTO.gpusPerSandbox` is required, so decoding limits from an API older than api-v1799 fails. `SandboxFileTransferDTO.run` stays `SandboxExecRun` by hand.
+
 Step-up: `InferenceClient.stepUp` (an `InferenceStepUpHandler`) answers a 403 `otp_required` on any request or stream connect; the request is sent again once, with the handler's token as `X-Step-Up` (`StepUpAnswer.token`) or as it was after a re-auth (`.reauthenticated`). A second refusal or the handler's error is thrown; the handler's own calls go through a copy of the client without the handler. `StepUpChallenge` reads the refusal's meta (`action`, `target`, `methods`, `codeSent`, `retryAfter`, `isStepUp`). `client.call(_:_:body:)` calls an endpoint by path with a JSON body and returns the envelope's data. `InferenceClient.scopes(baseURL:)`: GET /scopes without a credential.
 
 A chat's background jobs: `client.chats.agentJobs(chatId)` (GET /chats/{id}/agent-jobs, at most fifty, running first) and `client.chats.stopAgentJob(id)` (POST /agent-jobs/{id}/stop, by the full id). Added types `AgentJobDTO`, `AgentJobsResponse`, `AgentJobKind` and `AgentJobStatus` (api 77b261ef3), and the field `OAuthAuthorizeInfoResponse.appAttested`. `SandboxFileTransferDTO.run` stays `SandboxExecRun` by hand.

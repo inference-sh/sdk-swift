@@ -442,7 +442,7 @@ final class SandboxesTests: XCTestCase {
               {"resource":"sandbox_vcpus","label":"vCPUs","type":"limit","usage":2,"limit":0,"unlimited":true,"enabled":true,"mode":"block"},
               {"resource":"sandboxes","label":"Sandboxes","type":"limit","usage":1,"limit":5,"unlimited":false,"enabled":true,"mode":"block"}],
              "vcpus_per_sandbox":{"default":2,"max":8},"memory_mib":{"default":4096,"max":16384},
-             "disk_mib":{"default":10240,"max":51200},"idle_timeout_default":900,"idle_timeout_min":60,
+             "disk_mib":{"default":10240,"max":51200},"gpus_per_sandbox":{"default":0,"max":0},"idle_timeout_default":900,"idle_timeout_min":60,
              "idle_timeout_max":2592000,"disk_kept_for":604800}
             """)])
         let limits = try await c.sandboxes.limits()
