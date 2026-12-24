@@ -71,6 +71,16 @@ public struct ChatsAPI: Sendable {
         try await client.decode(client.send(client.request("agent-jobs/\(jobId)/stop")))
     }
 
+    /// POST /chats/{id}/tool-invocations/{callId}/background: moves a
+    /// running sub-agent, app or remote_exec call of the chat to the
+    /// background. The call is answered at once, so the agent's turn goes
+    /// on, and its work runs on as the job returned. Needs write access to
+    /// the chat.
+    @discardableResult
+    public func moveToBackground(_ chatId: String, callId: String) async throws -> AgentJobDTO {
+        try await client.decode(client.send(client.request("chats/\(chatId)/tool-invocations/\(callId)/background")))
+    }
+
     /// POST /chats/messages/{id}/cancel: cancel a queued message.
     public func cancelMessage(_ messageId: String) async throws {
         _ = try await client.send(client.request("chats/messages/\(messageId)/cancel"))
