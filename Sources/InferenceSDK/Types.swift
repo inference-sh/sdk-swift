@@ -119,7 +119,17 @@ public struct InternalToolsConfig: Codable, Sendable {
     public var meta: Bool?
     public var artifact: Bool?
     public var agent: Bool?
+    /// Remote offers remote_list, remote_exec and the remote file tools
+    /// (remote_read, remote_write, remote_edit, remote_glob, remote_grep) on
+    /// the user's remotes and sandboxes. Opt-in.
     public var remote: Bool?
+    /// Sandbox offers the sandbox tools: sandbox_create, sandbox_stop,
+    /// sandbox_start, sandbox_pause, sandbox_resume, sandbox_export,
+    /// sandbox_port_open, sandbox_port_close, sandbox_screenshot and
+    /// sandbox_desktop. Unset, it follows remote. A sandbox is used through
+    /// the remote tools, so sandbox: true turns them on too, and a write
+    /// with sandbox: true beside remote: false is refused.
+    public var sandbox: Bool?
     public var knowledge: Bool?
     public var wait: Bool?
     /// Jobs lets the agent start a sub-agent, an app run or a remote_exec
@@ -128,9 +138,11 @@ public struct InternalToolsConfig: Codable, Sendable {
     /// job_message and job_stop. Only in a chat a person started in the
     /// app, for its top-level agent. On unless set to false.
     public var jobs: Bool?
-    /// Credentials offers credentials_search and credentials_ask: the agent
-    /// reads which logins the person running it has, finds a provider, and
-    /// asks them to connect one in the chat. Opt-in.
+    /// Credentials offers credentials_search, credentials_ask and
+    /// credentials_save: the agent reads which logins the person running it
+    /// has, finds a provider, asks them to connect one in the chat, and saves
+    /// a key it obtained in its sandbox as a new login (the person approves
+    /// each save; the sandbox sends the key). Opt-in.
     public var credentials: Bool?
     /// View offers view_files: the agent looks at an image, PDF or text file
     /// it has the URL of. Only for a model that takes images or files. On
@@ -155,6 +167,7 @@ public struct InternalToolsConfig: Codable, Sendable {
         artifact: Bool? = nil,
         agent: Bool? = nil,
         remote: Bool? = nil,
+        sandbox: Bool? = nil,
         knowledge: Bool? = nil,
         wait: Bool? = nil,
         jobs: Bool? = nil,
@@ -172,6 +185,7 @@ public struct InternalToolsConfig: Codable, Sendable {
         self.artifact = artifact
         self.agent = agent
         self.remote = remote
+        self.sandbox = sandbox
         self.knowledge = knowledge
         self.wait = wait
         self.jobs = jobs
@@ -191,6 +205,7 @@ public struct InternalToolsConfig: Codable, Sendable {
         case artifact = "artifact"
         case agent = "agent"
         case remote = "remote"
+        case sandbox = "sandbox"
         case knowledge = "knowledge"
         case wait = "wait"
         case jobs = "jobs"
@@ -3690,6 +3705,12 @@ public struct ApiKeyDTO: Codable, Sendable {
     /// account, so these are what show who made it.
     public var createdBy: String
     @Indirect public var creator: TeamMemberUserDTO?
+    /// PausedAt is when the abuse signals paused the key, absent when it is
+    /// not paused. A paused key authenticates nothing until its owner
+    /// resumes it (POST /apikeys/{id}/resume) or replaces it.
+    public var pausedAt: String?
+    /// PausedReason is why: the signal, the address and the route.
+    public var pausedReason: String?
 
     public init(
         id: String = "",
@@ -3711,7 +3732,9 @@ public struct ApiKeyDTO: Codable, Sendable {
         source: String? = nil,
         scope: ApiKeyScope,
         createdBy: String = "",
-        creator: TeamMemberUserDTO? = nil
+        creator: TeamMemberUserDTO? = nil,
+        pausedAt: String? = nil,
+        pausedReason: String? = nil
     ) {
         self.id = id
         self.shortId = shortId
@@ -3733,6 +3756,8 @@ public struct ApiKeyDTO: Codable, Sendable {
         self.scope = scope
         self.createdBy = createdBy
         self.creator = creator
+        self.pausedAt = pausedAt
+        self.pausedReason = pausedReason
     }
 
     enum CodingKeys: String, CodingKey {
@@ -3756,6 +3781,8 @@ public struct ApiKeyDTO: Codable, Sendable {
         case scope = "scope"
         case createdBy = "created_by"
         case creator = "creator"
+        case pausedAt = "paused_at"
+        case pausedReason = "paused_reason"
     }
 }
 
@@ -4424,21 +4451,28 @@ public struct DeployWarning: Codable, Sendable {
     /// Function is the function the warning is about, when it is about one.
     public var function: String?
     public var message: String
+    /// Action is what clears the warning, when one action does (saving a
+    /// provider's key for the workspace: set_secret with Provider and
+    /// Workspace).
+    @Indirect public var action: ErrorActionMeta?
 
     public init(
         code: String = "",
         function: String? = nil,
-        message: String = ""
+        message: String = "",
+        action: ErrorActionMeta? = nil
     ) {
         self.code = code
         self.function = function
         self.message = message
+        self.action = action
     }
 
     enum CodingKeys: String, CodingKey {
         case code = "code"
         case function = "function"
         case message = "message"
+        case action = "action"
     }
 }
 
@@ -8210,6 +8244,9 @@ public struct EngineDTO: Codable, Sendable {
     /// CapacityPolicy is what its owner set for its room from the app:
     /// sandboxes on or off, over-commit, CPU slots. Nil keeps the defaults.
     @Indirect public var capacityPolicy: EngineCapacityPolicy?
+    /// Allocation is what the API has given out of the engine and what is
+    /// left; only GET /engines/{id} works it out.
+    @Indirect public var allocation: EngineAllocation?
     public var workers: [WorkerDTO]?
 
     public init(
@@ -8235,6 +8272,7 @@ public struct EngineDTO: Codable, Sendable {
         systemInfo: SystemInfo? = nil,
         capacity: EngineCapacity? = nil,
         capacityPolicy: EngineCapacityPolicy? = nil,
+        allocation: EngineAllocation? = nil,
         workers: [WorkerDTO]? = nil
     ) {
         self.id = id
@@ -8259,6 +8297,7 @@ public struct EngineDTO: Codable, Sendable {
         self.systemInfo = systemInfo
         self.capacity = capacity
         self.capacityPolicy = capacityPolicy
+        self.allocation = allocation
         self.workers = workers
     }
 
@@ -8285,6 +8324,7 @@ public struct EngineDTO: Codable, Sendable {
         case systemInfo = "system_info"
         case capacity = "capacity"
         case capacityPolicy = "capacity_policy"
+        case allocation = "allocation"
         case workers = "workers"
     }
 }
@@ -8687,6 +8727,295 @@ public struct WorkerRAM: Codable, Sendable {
     }
 }
 
+/// EngineAllocation is what the API has given out of an engine, to apps and
+/// to sandboxes, and what is left. A part that limits nothing on the engine
+/// is absent.
+public struct EngineAllocation: Codable, Sendable {
+    /// AppsBy and SandboxesBy are what a new app worker, or a new sandbox,
+    /// takes: CPU and memory by its size, or one CPU slot. SandboxesBy is
+    /// absent on an engine that cannot host sandboxes.
+    public var appsBy: AllocationUnit
+    public var sandboxesBy: AllocationUnit?
+    /// Room is the CPU and memory both kinds share; absent when neither is
+    /// checked against it.
+    @Indirect public var room: AllocationRoom?
+    /// Slots are the CPU slots; absent on an engine without any.
+    @Indirect public var slots: AllocationSlots?
+    /// GPUs are the GPUs of the app workers.
+    @Indirect public var gpus: AllocationGPUs?
+    /// SandboxGPUs are the GPUs passed through to sandboxes, by model.
+    public var sandboxGpus: [AllocationSandboxGPUs]?
+    /// NewSandboxes is absent on an engine that cannot host sandboxes.
+    @Indirect public var newSandboxes: AllocationNewSandboxes?
+    /// OtherSandboxes are the sandboxes here that the viewer's own list
+    /// leaves out, as a count and a size only; absent when there are none.
+    @Indirect public var otherSandboxes: AllocationOthers?
+
+    public init(
+        appsBy: AllocationUnit,
+        sandboxesBy: AllocationUnit? = nil,
+        room: AllocationRoom? = nil,
+        slots: AllocationSlots? = nil,
+        gpus: AllocationGPUs? = nil,
+        sandboxGpus: [AllocationSandboxGPUs]? = nil,
+        newSandboxes: AllocationNewSandboxes? = nil,
+        otherSandboxes: AllocationOthers? = nil
+    ) {
+        self.appsBy = appsBy
+        self.sandboxesBy = sandboxesBy
+        self.room = room
+        self.slots = slots
+        self.gpus = gpus
+        self.sandboxGpus = sandboxGpus
+        self.newSandboxes = newSandboxes
+        self.otherSandboxes = otherSandboxes
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case appsBy = "apps_by"
+        case sandboxesBy = "sandboxes_by"
+        case room = "room"
+        case slots = "slots"
+        case gpus = "gpus"
+        case sandboxGpus = "sandbox_gpus"
+        case newSandboxes = "new_sandboxes"
+        case otherSandboxes = "other_sandboxes"
+    }
+}
+
+/// AllocationUnit is what a new app worker or sandbox takes of an engine.
+public struct AllocationUnit: RawRepresentable, Codable, Hashable, Sendable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+
+    public static let allocationBySize = AllocationUnit(rawValue: "size")
+    public static let allocationBySlot = AllocationUnit(rawValue: "slot")
+}
+
+/// AllocationAmount is an amount of CPU and memory.
+public struct AllocationAmount: Codable, Sendable {
+    public var vcpus: Double
+    public var memoryMib: Int
+
+    public init(
+        vcpus: Double = 0,
+        memoryMib: Int = 0
+    ) {
+        self.vcpus = vcpus
+        self.memoryMib = memoryMib
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case vcpus = "vcpus"
+        case memoryMib = "memory_mib"
+    }
+}
+
+/// AllocationRoom is the CPU and memory apps and sandboxes share: Total is
+/// what may be given out, over-commit included, and Free what is left of
+/// it, never below 0.
+public struct AllocationRoom: Codable, Sendable {
+    @Indirect public var total: AllocationAmount
+    @Indirect public var apps: AllocationAmount
+    @Indirect public var sandboxes: AllocationAmount
+    @Indirect public var free: AllocationAmount
+    /// CPUOvercommit and MemoryOvercommit are the ratios in force: the
+    /// owner's, else the platform's.
+    public var cpuOvercommit: Double
+    public var memoryOvercommit: Double
+    /// KeptForSystem and KeptForGPUs are kept back for the machine itself
+    /// and for GPU work: real CPUs and memory, not part of Total.
+    @Indirect public var keptForSystem: AllocationAmount?
+    @Indirect public var keptForGpus: AllocationAmount?
+
+    public init(
+        total: AllocationAmount,
+        apps: AllocationAmount,
+        sandboxes: AllocationAmount,
+        free: AllocationAmount,
+        cpuOvercommit: Double = 0,
+        memoryOvercommit: Double = 0,
+        keptForSystem: AllocationAmount? = nil,
+        keptForGpus: AllocationAmount? = nil
+    ) {
+        self.total = total
+        self.apps = apps
+        self.sandboxes = sandboxes
+        self.free = free
+        self.cpuOvercommit = cpuOvercommit
+        self.memoryOvercommit = memoryOvercommit
+        self.keptForSystem = keptForSystem
+        self.keptForGpus = keptForGpus
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case total = "total"
+        case apps = "apps"
+        case sandboxes = "sandboxes"
+        case free = "free"
+        case cpuOvercommit = "cpu_overcommit"
+        case memoryOvercommit = "memory_overcommit"
+        case keptForSystem = "kept_for_system"
+        case keptForGpus = "kept_for_gpus"
+    }
+}
+
+/// AllocationSlots are an engine's CPU slots. A paused sandbox still holds
+/// its slot.
+public struct AllocationSlots: Codable, Sendable {
+    public var total: Int
+    public var apps: Int
+    public var sandboxes: Int
+    public var free: Int
+
+    public init(
+        total: Int = 0,
+        apps: Int = 0,
+        sandboxes: Int = 0,
+        free: Int = 0
+    ) {
+        self.total = total
+        self.apps = apps
+        self.sandboxes = sandboxes
+        self.free = free
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case total = "total"
+        case apps = "apps"
+        case sandboxes = "sandboxes"
+        case free = "free"
+    }
+}
+
+/// AllocationGPUs are the GPUs of an engine's app workers.
+public struct AllocationGPUs: Codable, Sendable {
+    public var total: Int
+    public var apps: Int
+    public var free: Int
+
+    public init(
+        total: Int = 0,
+        apps: Int = 0,
+        free: Int = 0
+    ) {
+        self.total = total
+        self.apps = apps
+        self.free = free
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case total = "total"
+        case apps = "apps"
+        case free = "free"
+    }
+}
+
+/// AllocationSandboxGPUs are the GPUs of one model an engine passes through
+/// to sandboxes.
+public struct AllocationSandboxGPUs: Codable, Sendable {
+    public var model: String
+    public var total: Int
+    public var sandboxes: Int
+    public var free: Int
+
+    public init(
+        model: String = "",
+        total: Int = 0,
+        sandboxes: Int = 0,
+        free: Int = 0
+    ) {
+        self.model = model
+        self.total = total
+        self.sandboxes = sandboxes
+        self.free = free
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case model = "model"
+        case total = "total"
+        case sandboxes = "sandboxes"
+        case free = "free"
+    }
+}
+
+/// AllocationTakes is which new sandboxes an engine's options let in.
+public struct AllocationTakes: RawRepresentable, Codable, Hashable, Sendable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+
+    public static let any = AllocationTakes(rawValue: "any")
+    public static let gpu = AllocationTakes(rawValue: "gpu")
+    public static let none = AllocationTakes(rawValue: "none")
+}
+
+/// AllocationRefusal is why an engine takes no new sandbox now.
+public struct AllocationRefusal: RawRepresentable, Codable, Hashable, Sendable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+
+    public static let allocationRefusedOff = AllocationRefusal(rawValue: "off")
+    public static let allocationRefusedNotRunning = AllocationRefusal(rawValue: "not_running")
+    public static let allocationRefusedDiskLow = AllocationRefusal(rawValue: "disk_low")
+    public static let allocationRefusedNoRoom = AllocationRefusal(rawValue: "no_room")
+    public static let allocationRefusedNoSlot = AllocationRefusal(rawValue: "no_slot")
+    public static let allocationRefusedNoGPU = AllocationRefusal(rawValue: "no_gpu")
+}
+
+/// AllocationNewSandboxes is what becomes of a new sandbox: whether the
+/// options let it in, and how many more of Size, the default one, fit now.
+/// Fits is 0 when Refused is set. The pool's quota and the team's limits,
+/// which are no engine's, are not counted.
+public struct AllocationNewSandboxes: Codable, Sendable {
+    public var takes: AllocationTakes
+    public var fits: Int
+    @Indirect public var size: AllocationAmount
+    public var refused: AllocationRefusal?
+
+    public init(
+        takes: AllocationTakes,
+        fits: Int = 0,
+        size: AllocationAmount,
+        refused: AllocationRefusal? = nil
+    ) {
+        self.takes = takes
+        self.fits = fits
+        self.size = size
+        self.refused = refused
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case takes = "takes"
+        case fits = "fits"
+        case size = "size"
+        case refused = "refused"
+    }
+}
+
+/// AllocationOthers are sandboxes the viewer may not see: how many, and what
+/// they hold together (a paused one is counted and holds nothing).
+public struct AllocationOthers: Codable, Sendable {
+    public var count: Int
+    public var vcpus: Double
+    public var memoryMib: Int
+
+    public init(
+        count: Int = 0,
+        vcpus: Double = 0,
+        memoryMib: Int = 0
+    ) {
+        self.count = count
+        self.vcpus = vcpus
+        self.memoryMib = memoryMib
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case count = "count"
+        case vcpus = "vcpus"
+        case memoryMib = "memory_mib"
+    }
+}
+
 /// EngineCapability is something an engine can do beyond the base contract
 /// every engine meets. An engine reports the ones it has (EngineTelemetry);
 /// a task lists the ones it needs (Task.Requires); the scheduler only sends
@@ -8728,7 +9057,9 @@ public struct EngineCapability: RawRepresentable, Codable, Hashable, Sendable {
     /// holds no worker, sized by the start, and refuses one it has no room
     /// for (SandboxBoxReasonNoRoom). The API then places sandboxes there by
     /// size, against the engine's capacity, instead of leasing a worker
-    /// (INF-1158).
+    /// (INF-1158). Only an engine the API put on sized sandboxes says it
+    /// (EngineRegisterResponse.SizedSandboxes), and the API keeps it only of
+    /// an engine setting sandboxes.sized_engines names.
     public static let sizedSandboxes = EngineCapability(rawValue: "sized_sandboxes")
     /// EngineCapabilitySizedWorkers: the engine registers no CPU slots
     /// (EngineRegisterRequest.SizedWorkers) and makes a CPU app worker when a
@@ -8812,11 +9143,24 @@ public struct EngineCapability: RawRepresentable, Codable, Hashable, Sendable {
     /// alive (sandbox_pause, sandbox_resume; Firecracker only). Its paused
     /// boxes hold no CPU or RAM of its capacity.
     public static let sandboxPause = EngineCapability(rawValue: "sandbox_pause")
+    /// EngineCapabilitySandboxDiskPolicy: the engine's boxd takes the
+    /// policy its host's disk is given out to boxes by
+    /// (WSEventSandboxDiskPolicy), and the engine reports that disk with
+    /// the policy in force in its capacity (EngineCapacity.SandboxDisk).
+    /// An engine without it is sent none and runs boxd's defaults.
+    public static let sandboxDiskPolicy = EngineCapability(rawValue: "sandbox_disk_policy")
     /// EngineCapabilitySandboxRepauseDiff: the engine's boxd has a resumed
     /// box track its dirty pages when the resume asks
     /// (WsSandboxPausePayload.TrackDirty), and its next pause then writes
     /// only those instead of its whole memory.
     public static let sandboxRepauseDiff = EngineCapability(rawValue: "sandbox_repause_diff")
+    /// EngineCapabilitySandboxPrewarm: the engine's boxd keeps templates,
+    /// snapshots of a box of an image and size booted, prewarmed and frozen
+    /// before it was any sandbox's, and starts a box from one in place of
+    /// a boot when the start says it may (WsSandboxStartPayload.Prewarm).
+    /// The engine builds a template the first time one is asked for and
+    /// boots that box; Firecracker only.
+    public static let sandboxPrewarm = EngineCapability(rawValue: "sandbox_prewarm")
     /// EngineCapabilitySandboxGPUs: the engine's boxd passes whole GPUs
     /// through to a box (sandbox_start's gpu), from the ones it reports in
     /// EngineCapacity.SandboxGPUs. The API counts which are taken; the
@@ -8851,6 +9195,10 @@ public struct EngineCapacity: Codable, Sendable {
     /// memory: all it has for them, taken or not. They are not in GPUs, which are the ones its app workers
     /// use: a GPU is one or the other.
     public var sandboxGpus: [CapacitySandboxGPU]?
+    /// SandboxDisk is the filesystem the engine's boxes have their disks
+    /// on, from its boxd; nil from an engine without
+    /// EngineCapabilitySandboxDiskPolicy, and when its boxd did not answer.
+    @Indirect public var sandboxDisk: SandboxDisk?
     @Indirect public var reserve: CapacityAmount
     @Indirect public var allocatable: CapacityAmount
     @Indirect public var committed: CapacityAmount
@@ -8870,6 +9218,7 @@ public struct EngineCapacity: Codable, Sendable {
         diskFreeBytes: Int = 0,
         gpus: [CapacityGPU]? = nil,
         sandboxGpus: [CapacitySandboxGPU]? = nil,
+        sandboxDisk: SandboxDisk? = nil,
         reserve: CapacityAmount,
         allocatable: CapacityAmount,
         committed: CapacityAmount,
@@ -8883,6 +9232,7 @@ public struct EngineCapacity: Codable, Sendable {
         self.diskFreeBytes = diskFreeBytes
         self.gpus = gpus
         self.sandboxGpus = sandboxGpus
+        self.sandboxDisk = sandboxDisk
         self.reserve = reserve
         self.allocatable = allocatable
         self.committed = committed
@@ -8898,6 +9248,7 @@ public struct EngineCapacity: Codable, Sendable {
         case diskFreeBytes = "disk_free_bytes"
         case gpus = "gpus"
         case sandboxGpus = "sandbox_gpus"
+        case sandboxDisk = "sandbox_disk"
         case reserve = "reserve"
         case allocatable = "allocatable"
         case committed = "committed"
@@ -8974,6 +9325,203 @@ public struct CapacitySandboxGPU: Codable, Sendable {
         case count = "count"
         case vram = "vram"
         case type = "type"
+    }
+}
+
+/// SandboxDiskPolicy is how an engine's boxd gives out its host's disk to
+/// boxes: the engine's boxd.DiskPolicy, field for field. The API decides it
+/// per engine (setting sandboxes.disk_policy) and sends it
+/// (WSEventSandboxDiskPolicy); boxd enforces it and keeps the last one
+/// across its restarts. The zero value is the rule from before there was a
+/// policy: every box promised all its disk may still take, 2 GiB kept
+/// free, no box frozen, kept disks dropped for a start that needs the room.
+/// 
+/// A box's disk and scratch drive are sparse files that take the host's
+/// disk as the guest writes. A start, or a resume, fits when
+/// 
+/// 	(what it may still take + what every running box may still take)
+/// 	    * 100 / OvercommitPercent
+/// 	  + a console per box + ReserveMiB  <=  free
+public struct SandboxDiskPolicy: Codable, Sendable {
+    /// OvercommitPercent divides what the boxes may still take: 100
+    /// promises all of it, 200 half. 0 is 100.
+    public var overcommitPercent: Int?
+    /// ReserveMiB is kept free: under it nothing starts, resumes or pauses,
+    /// unused base images go and paused boxes give their memory up, the
+    /// longest paused first. 0 is DefaultSandboxDiskReserveMiB.
+    public var reserveMib: Int?
+    /// CriticalMiB, under ReserveMiB: with less free, every running box
+    /// whose disk grew since boxd's last look is frozen until ReserveMiB
+    /// is free again. 0 freezes none.
+    public var criticalMib: Int?
+    /// Kept is whether boxd drops kept disks on its own when room is
+    /// short: SandboxDiskKeptEvict (the longest stopped first) or
+    /// SandboxDiskKeptHold (never: they go when the API has them dropped).
+    /// "" is SandboxDiskKeptEvict.
+    public var kept: SandboxDiskKept?
+
+    public init(
+        overcommitPercent: Int? = nil,
+        reserveMib: Int? = nil,
+        criticalMib: Int? = nil,
+        kept: SandboxDiskKept? = nil
+    ) {
+        self.overcommitPercent = overcommitPercent
+        self.reserveMib = reserveMib
+        self.criticalMib = criticalMib
+        self.kept = kept
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case overcommitPercent = "overcommit_percent"
+        case reserveMib = "reserve_mib"
+        case criticalMib = "critical_mib"
+        case kept = "kept"
+    }
+}
+
+/// SandboxDiskKept is SandboxDiskPolicy.Kept.
+public struct SandboxDiskKept: RawRepresentable, Codable, Hashable, Sendable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+
+    public static let evict = SandboxDiskKept(rawValue: "evict")
+    public static let hold = SandboxDiskKept(rawValue: "hold")
+}
+
+/// SandboxDiskLimit bounds a field of SandboxDiskPolicy.
+public struct SandboxDiskLimit: RawRepresentable, Codable, Hashable, Sendable {
+    public let rawValue: Int
+    public init(rawValue: Int) { self.rawValue = rawValue }
+
+    public static let defaultSandboxDiskReserveMiB = SandboxDiskLimit(rawValue: 2 << 10)
+    public static let minSandboxDiskReserveMiB = SandboxDiskLimit(rawValue: 1 << 10)
+    public static let maxSandboxDiskOvercommit = SandboxDiskLimit(rawValue: 1000)
+}
+
+/// SandboxDisk is the filesystem an engine's boxes have their disks on, as
+/// its boxd reports it (EngineCapacity.SandboxDisk): what is free, the
+/// policy in force, and what the boxes hold and are promised. boxd is the
+/// host's: the numbers are of every engine's boxes on it. Bytes held are
+/// blocks on the filesystem, sizes are the files' lengths. The counters
+/// are since that boxd started.
+public struct SandboxDisk: Codable, Sendable {
+    public var sizeBytes: Int
+    public var freeBytes: Int
+    /// Policy is the one in force, defaults filled in.
+    @Indirect public var policy: SandboxDiskPolicy
+    /// State is "ok", "low" (less than the policy's reserve is free) or
+    /// "critical" (less than its critical level).
+    public var state: String
+    /// Boxes run (or start, or resume); LogicalBytes are their disks' and
+    /// scratch drives' sizes, HeldBytes what those hold. PromisedBytes is
+    /// what a start counts for them under the policy, PromisedFullBytes
+    /// what it would at 100 percent.
+    public var boxes: Int
+    public var logicalBytes: Int
+    public var heldBytes: Int
+    public var promisedBytes: Int
+    public var promisedFullBytes: Int
+    /// Paused boxes are promised nothing; PausedBytes is what their disks,
+    /// scratch drives and memory hold. SnapshotBytes is what the memory
+    /// files of the boxes that run hold.
+    public var paused: Int
+    public var pausedBytes: Int
+    public var snapshotBytes: Int
+    /// KeptDisks are every engine's on the host, snapshots among them.
+    public var keptDisks: Int
+    public var keptBytes: Int
+    public var imageBytes: Int
+    /// Frozen are the boxes boxd holds frozen now, by box id;
+    /// FrozenSandboxes the reporting engine's sandboxes among them.
+    public var frozen: [String]?
+    public var frozenSandboxes: [String]?
+    /// Refused: starts, resumes and pauses refused for room. RefusedFull:
+    /// those that did not fit at 100 percent, refused or not, so the
+    /// difference is what the overcommit let in.
+    public var refused: Int
+    public var refusedFull: Int
+    /// What gave way for room: paused boxes ended, kept disks dropped,
+    /// base images removed; and Froze, the times a box was frozen.
+    public var evictedPaused: Int
+    public var evictedKept: Int
+    public var removedImages: Int
+    public var froze: Int
+
+    public init(
+        sizeBytes: Int = 0,
+        freeBytes: Int = 0,
+        policy: SandboxDiskPolicy,
+        state: String = "",
+        boxes: Int = 0,
+        logicalBytes: Int = 0,
+        heldBytes: Int = 0,
+        promisedBytes: Int = 0,
+        promisedFullBytes: Int = 0,
+        paused: Int = 0,
+        pausedBytes: Int = 0,
+        snapshotBytes: Int = 0,
+        keptDisks: Int = 0,
+        keptBytes: Int = 0,
+        imageBytes: Int = 0,
+        frozen: [String]? = nil,
+        frozenSandboxes: [String]? = nil,
+        refused: Int = 0,
+        refusedFull: Int = 0,
+        evictedPaused: Int = 0,
+        evictedKept: Int = 0,
+        removedImages: Int = 0,
+        froze: Int = 0
+    ) {
+        self.sizeBytes = sizeBytes
+        self.freeBytes = freeBytes
+        self.policy = policy
+        self.state = state
+        self.boxes = boxes
+        self.logicalBytes = logicalBytes
+        self.heldBytes = heldBytes
+        self.promisedBytes = promisedBytes
+        self.promisedFullBytes = promisedFullBytes
+        self.paused = paused
+        self.pausedBytes = pausedBytes
+        self.snapshotBytes = snapshotBytes
+        self.keptDisks = keptDisks
+        self.keptBytes = keptBytes
+        self.imageBytes = imageBytes
+        self.frozen = frozen
+        self.frozenSandboxes = frozenSandboxes
+        self.refused = refused
+        self.refusedFull = refusedFull
+        self.evictedPaused = evictedPaused
+        self.evictedKept = evictedKept
+        self.removedImages = removedImages
+        self.froze = froze
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case sizeBytes = "size_bytes"
+        case freeBytes = "free_bytes"
+        case policy = "policy"
+        case state = "state"
+        case boxes = "boxes"
+        case logicalBytes = "logical_bytes"
+        case heldBytes = "held_bytes"
+        case promisedBytes = "promised_bytes"
+        case promisedFullBytes = "promised_full_bytes"
+        case paused = "paused"
+        case pausedBytes = "paused_bytes"
+        case snapshotBytes = "snapshot_bytes"
+        case keptDisks = "kept_disks"
+        case keptBytes = "kept_bytes"
+        case imageBytes = "image_bytes"
+        case frozen = "frozen"
+        case frozenSandboxes = "frozen_sandboxes"
+        case refused = "refused"
+        case refusedFull = "refused_full"
+        case evictedPaused = "evicted_paused"
+        case evictedKept = "evicted_kept"
+        case removedImages = "removed_images"
+        case froze = "froze"
     }
 }
 
@@ -9477,6 +10025,11 @@ public struct ErrorCode: RawRepresentable, Codable, Hashable, Sendable {
     /// the account.
     public static let accountDeactivated = ErrorCode(rawValue: "account_deactivated")
     public static let accountBanned = ErrorCode(rawValue: "account_banned")
+    /// ErrorCodeAPIKeyPaused (403): the API key was paused after a request
+    /// with it spent its account's suspicion budget (abuse signals: a decoy
+    /// route, mostly). Its owner resumes it, or creates a new key, from the
+    /// web app with a step-up.
+    public static let apiKeyPaused = ErrorCode(rawValue: "api_key_paused")
     /// ErrorCodeSSORequired (403): the account's organization enforces its
     /// SAML single sign-on, so a sign-in by any other method (magic link,
     /// OAuth) is refused. Sign in through the organization's SSO.
@@ -9526,7 +10079,7 @@ public struct ErrorCode: RawRepresentable, Codable, Hashable, Sendable {
     /// meta (MCPInsufficientScopeMeta) names the scopes it asked for; adding
     /// them to the login (POST /credentials/{provider}/scopes) mends it.
     public static let mcpInsufficientScope = ErrorCode(rawValue: "mcp_insufficient_scope")
-    /// Admin elevation ("belt admin elevate"). AdminSessionRequired (403): a
+    /// Admin elevation (POST /auth/elevate). AdminSessionRequired (403): a
     /// platform admin's credential that carries no admin power reached an
     /// admin route; a CLI login gets it by elevating. CLISessionRequired
     /// (403): only a CLI login may ask to be elevated. AdminRequired (403):
@@ -9743,6 +10296,12 @@ public struct VisibilityNotAllowedMeta: Codable, Sendable {
 /// credential does not hold. The detail says what would hold it.
 public struct ScopeRefusedMeta: Codable, Sendable {
     public var requiredScope: Scope
+    /// Action is what clears the refusal, when the caller can act on it:
+    /// grant_scope (add RequiredScope to this credential: a CLI login's
+    /// scope grant, an API key's holder at /settings/keys/<id>) or login
+    /// (sign in as the account holder, or approve the login again with
+    /// RequiredScope). Empty when nothing the caller does would help.
+    public var action: ErrorAction?
     /// APIKeyID is the id of the API key the request was made with, when it
     /// was one and the scope is one a key may hold (insufficient_scope): its
     /// holder adds the scope at /settings/keys/<id>?grant=<scope>. Never set
@@ -9751,15 +10310,102 @@ public struct ScopeRefusedMeta: Codable, Sendable {
 
     public init(
         requiredScope: Scope,
+        action: ErrorAction? = nil,
         apiKeyId: String? = nil
     ) {
         self.requiredScope = requiredScope
+        self.action = action
         self.apiKeyId = apiKeyId
     }
 
     enum CodingKeys: String, CodingKey {
         case requiredScope = "required_scope"
+        case action = "action"
         case apiKeyId = "api_key_id"
+    }
+}
+
+/// ErrorAction is the one thing a caller can do to clear an error
+/// (ErrorActionMeta.Action, ScopeRefusedMeta.Action). The detail says it in
+/// plain words; a client renders the action its own way (a button, a
+/// command it prints). The set is closed: a client that does not know a
+/// value shows the detail.
+public struct ErrorAction: RawRepresentable, Codable, Hashable, Sendable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+
+    /// ErrorActionGrantScope: add RequiredScope to the credential the
+    /// request was made with (a CLI login's scope grant, POST
+    /// /device/auth/grant; an API key's holder adds it to the key).
+    public static let grantScope = ErrorAction(rawValue: "grant_scope")
+    /// ErrorActionElevateAdmin: a platform admin's CLI login asks for admin
+    /// access (POST /auth/elevate) and approves it from their own sign-in.
+    public static let elevateAdmin = ErrorAction(rawValue: "elevate_admin")
+    /// ErrorActionLogin: sign in again (a new CLI login, or the account
+    /// holder's own sign-in). With RequiredScope, approve that scope on it.
+    public static let login = ErrorAction(rawValue: "login")
+    /// ErrorActionUpdateCLI: update the CLI on Remote (its daemon) to
+    /// MinVersion or later; with no Remote, the caller's own CLI.
+    public static let updateCLI = ErrorAction(rawValue: "update_cli")
+    /// ErrorActionSetSecret: save the secret Secret, or with Provider a key
+    /// for that provider; Workspace saves it for the workspace rather than
+    /// the person.
+    public static let setSecret = ErrorAction(rawValue: "set_secret")
+    /// ErrorActionConnectMCP: connect the MCP server Server from the
+    /// workspace once, so its tools are listed.
+    public static let connectMCP = ErrorAction(rawValue: "connect_mcp")
+}
+
+/// ErrorActionMeta is the meta of an error, or the action of a warning or
+/// finding, that one action clears: the action and what it takes. Only the
+/// fields the action names are set.
+public struct ErrorActionMeta: Codable, Sendable {
+    public var action: ErrorAction
+    /// RequiredScope: grant_scope, login.
+    public var requiredScope: Scope?
+    /// Secret: set_secret, the secret's name (OPENAI_API_KEY).
+    public var secret: String?
+    /// Provider: set_secret, the provider whose key to save.
+    public var provider: String?
+    /// Workspace: set_secret, save it as the workspace's, not the person's.
+    public var workspace: Bool?
+    /// Server: connect_mcp, the server's slug.
+    public var server: String?
+    /// Remote: update_cli, the remote whose CLI is too old (its id), empty
+    /// for the caller's own CLI.
+    public var remote: String?
+    /// MinVersion: update_cli, the first version that does it.
+    public var minVersion: String?
+
+    public init(
+        action: ErrorAction,
+        requiredScope: Scope? = nil,
+        secret: String? = nil,
+        provider: String? = nil,
+        workspace: Bool? = nil,
+        server: String? = nil,
+        remote: String? = nil,
+        minVersion: String? = nil
+    ) {
+        self.action = action
+        self.requiredScope = requiredScope
+        self.secret = secret
+        self.provider = provider
+        self.workspace = workspace
+        self.server = server
+        self.remote = remote
+        self.minVersion = minVersion
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case action = "action"
+        case requiredScope = "required_scope"
+        case secret = "secret"
+        case provider = "provider"
+        case workspace = "workspace"
+        case server = "server"
+        case remote = "remote"
+        case minVersion = "min_version"
     }
 }
 
@@ -15589,18 +16235,26 @@ public struct StartSandboxRequest: Codable, Sendable {
     /// kept disk stays valid; a disk made over the old image is dropped,
     /// and it starts on a new one.
     public var upgradeImage: Bool?
+    /// WaitForStartSlot: past the plan's sandbox starts a minute
+    /// (sandbox_starts_per_min), the start waits instead of being refused.
+    /// The sandbox stays pending ("waiting for a start slot") and starts
+    /// when the next minute's slot frees. Agents' sandbox_start sets it.
+    public var waitForStartSlot: Bool?
 
     public init(
         freshDisk: Bool? = nil,
-        upgradeImage: Bool? = nil
+        upgradeImage: Bool? = nil,
+        waitForStartSlot: Bool? = nil
     ) {
         self.freshDisk = freshDisk
         self.upgradeImage = upgradeImage
+        self.waitForStartSlot = waitForStartSlot
     }
 
     enum CodingKeys: String, CodingKey {
         case freshDisk = "fresh_disk"
         case upgradeImage = "upgrade_image"
+        case waitForStartSlot = "wait_for_start_slot"
     }
 }
 
@@ -15636,7 +16290,7 @@ public struct CreateSandboxRequest: Codable, Sendable {
     public var name: String
     /// default 2; at most the plan's largest sandbox (sandbox_max_vcpus)
     public var vcpus: Int?
-    /// default 4096; at most the plan's largest sandbox (sandbox_max_vcpus)
+    /// default 4096; at most 2 GiB per vCPU of the plan's largest sandbox (sandbox_max_vcpus)
     public var memoryMib: Int?
     /// default 10240, max 51200 (or big_disk_max_mib, GET /sandboxes/limits)
     public var diskMib: Int?
@@ -15669,6 +16323,12 @@ public struct CreateSandboxRequest: Codable, Sendable {
     /// (false): a stop drops the disk, and the next start begins on a new
     /// one from the image, with the same id and remote.
     public var keepDisk: Bool?
+    /// WaitForStartSlot: past the plan's sandbox starts a minute
+    /// (sandbox_starts_per_min), the sandbox is made anyway and waits,
+    /// pending ("waiting for a start slot"), until the next minute's slot
+    /// frees, instead of the create being refused (429). The plan's other
+    /// limits still refuse. Agents' sandbox_create sets it.
+    public var waitForStartSlot: Bool?
     /// APIScopes is the inference.sh access the box gets beyond running
     /// its remote: reads, apps:execute, files:write and apps:write, cut to
     /// what the caller can hand on. Empty: the remote's alone. A sandbox an
@@ -15677,8 +16337,8 @@ public struct CreateSandboxRequest: Codable, Sendable {
     public var apiScopes: [Scope]?
     /// Image is which of the platform's sandbox images the box boots: unset
     /// (the sandbox image, images.sandbox) or "desktop" (the sandbox image
-    /// with a desktop: Xfce, Chromium, noVNC on port 6080;
-    /// images.sandbox_desktop). A sandbox keeps it across upgrade_image,
+    /// with a desktop: Xfce, Chromium, and noVNC on port 6080 once
+    /// `belt desktop start` runs in the box; images.sandbox_desktop). A sandbox keeps it across upgrade_image,
     /// snapshots and forks. With from_snapshot_id it must match the
     /// snapshot's, or be left unset.
     public var image: SandboxImage?
@@ -15707,6 +16367,7 @@ public struct CreateSandboxRequest: Codable, Sendable {
         idleTimeoutSeconds: Int? = nil,
         fromSnapshotId: String? = nil,
         keepDisk: Bool? = nil,
+        waitForStartSlot: Bool? = nil,
         apiScopes: [Scope]? = nil,
         image: SandboxImage? = nil,
         gpu: AppGPUResource? = nil
@@ -15720,6 +16381,7 @@ public struct CreateSandboxRequest: Codable, Sendable {
         self.idleTimeoutSeconds = idleTimeoutSeconds
         self.fromSnapshotId = fromSnapshotId
         self.keepDisk = keepDisk
+        self.waitForStartSlot = waitForStartSlot
         self.apiScopes = apiScopes
         self.image = image
         self.gpu = gpu
@@ -15735,6 +16397,7 @@ public struct CreateSandboxRequest: Codable, Sendable {
         case idleTimeoutSeconds = "idle_timeout_seconds"
         case fromSnapshotId = "from_snapshot_id"
         case keepDisk = "keep_disk"
+        case waitForStartSlot = "wait_for_start_slot"
         case apiScopes = "api_scopes"
         case image = "image"
         case gpu = "gpu"
@@ -16169,6 +16832,26 @@ public struct SandboxRange: Codable, Sendable {
     }
 }
 
+/// SandboxGPUDefault is the size a sandbox with GPUs takes when it leaves
+/// its vCPUs or memory unset.
+public struct SandboxGPUDefault: Codable, Sendable {
+    public var vcpus: Int
+    public var memoryMib: Int
+
+    public init(
+        vcpus: Int = 0,
+        memoryMib: Int = 0
+    ) {
+        self.vcpus = vcpus
+        self.memoryMib = memoryMib
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case vcpus = "vcpus"
+        case memoryMib = "memory_mib"
+    }
+}
+
 /// SandboxLimitsDTO answers GET /sandboxes/limits: the caller's team's plan
 /// limits on sandboxes and its use of them, the sizes one sandbox may ask
 /// for, and the idle stop's range, in seconds (0 never stops).
@@ -16176,8 +16859,12 @@ public struct SandboxLimitsDTO: Codable, Sendable {
     /// Limits are the team's plan limits on sandboxes, each of them
     /// (unlimited without a row), as GET /entitlements/usage reports them.
     public var limits: [ResourceUsage]?
+    /// VCPUSize's and MemoryMiB's maxes are the plan's largest sandbox's.
     @Indirect public var vcpusPerSandbox: SandboxRange
     @Indirect public var memoryMib: SandboxRange
+    /// GPUDefault is the size a sandbox with GPUs takes for what it leaves
+    /// unset, fitted to the plan's largest sandbox.
+    @Indirect public var gpuDefault: SandboxGPUDefault
     /// DiskMiB's max is the standard max. BigDiskMaxMiB, when set, is
     /// the largest disk a sandbox may ask for: one above the standard max
     /// runs only on the platform's big-disk engines. Unset, none is set up.
@@ -16197,6 +16884,7 @@ public struct SandboxLimitsDTO: Codable, Sendable {
         limits: [ResourceUsage]? = nil,
         vcpusPerSandbox: SandboxRange,
         memoryMib: SandboxRange,
+        gpuDefault: SandboxGPUDefault,
         diskMib: SandboxRange,
         bigDiskMaxMib: Int? = nil,
         gpusPerSandbox: SandboxRange,
@@ -16208,6 +16896,7 @@ public struct SandboxLimitsDTO: Codable, Sendable {
         self.limits = limits
         self.vcpusPerSandbox = vcpusPerSandbox
         self.memoryMib = memoryMib
+        self.gpuDefault = gpuDefault
         self.diskMib = diskMib
         self.bigDiskMaxMib = bigDiskMaxMib
         self.gpusPerSandbox = gpusPerSandbox
@@ -16221,6 +16910,7 @@ public struct SandboxLimitsDTO: Codable, Sendable {
         case limits = "limits"
         case vcpusPerSandbox = "vcpus_per_sandbox"
         case memoryMib = "memory_mib"
+        case gpuDefault = "gpu_default"
         case diskMib = "disk_mib"
         case bigDiskMaxMib = "big_disk_max_mib"
         case gpusPerSandbox = "gpus_per_sandbox"
@@ -16229,6 +16919,295 @@ public struct SandboxLimitsDTO: Codable, Sendable {
         case idleTimeoutMax = "idle_timeout_max"
         case diskKeptFor = "disk_kept_for"
     }
+}
+
+/// DesktopActionKind is what a desktop action does.
+public struct DesktopActionKind: RawRepresentable, Codable, Hashable, Sendable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+
+    /// DesktopActionScreenshot takes a screenshot (of Region, when set).
+    public static let desktopActionScreenshot = DesktopActionKind(rawValue: "screenshot")
+    /// DesktopActionMove moves the pointer to X, Y.
+    public static let desktopActionMove = DesktopActionKind(rawValue: "move")
+    /// DesktopActionClick clicks Button Count times, at X, Y when set.
+    public static let desktopActionClick = DesktopActionKind(rawValue: "click")
+    /// DesktopActionDown presses Button and holds it, at X, Y when set.
+    public static let desktopActionDown = DesktopActionKind(rawValue: "down")
+    /// DesktopActionUp releases Button, at X, Y when set.
+    public static let desktopActionUp = DesktopActionKind(rawValue: "up")
+    /// DesktopActionDrag presses the left button at X, Y, moves to ToX, ToY and
+    /// releases it.
+    public static let desktopActionDrag = DesktopActionKind(rawValue: "drag")
+    /// DesktopActionScroll turns the wheel Amount clicks in Direction, at X, Y
+    /// when set.
+    public static let desktopActionScroll = DesktopActionKind(rawValue: "scroll")
+    /// DesktopActionType types Text.
+    public static let desktopActionType = DesktopActionKind(rawValue: "type")
+    /// DesktopActionKey presses Keys, Repeat times or held for HoldMs.
+    public static let desktopActionKey = DesktopActionKind(rawValue: "key")
+}
+
+/// DesktopAction is one action on a sandbox's desktop. Each kind reads its
+/// own fields.
+public struct DesktopAction: Codable, Sendable {
+    public var kind: DesktopActionKind
+    /// X, Y: where, in screenshot pixels. Required by move and drag;
+    /// click, down, up and scroll act where the pointer is when unset.
+    public var x: Int?
+    public var y: Int?
+    /// ToX, ToY: where a drag ends.
+    public var toX: Int?
+    public var toY: Int?
+    /// Button: left (default), middle or right. click, down, up.
+    public var button: String?
+    /// Count: clicks, 1 (default) to 3 (a double or triple click).
+    public var count: Int?
+    /// Direction: up, down, left or right. scroll.
+    public var direction: String?
+    /// Amount: wheel clicks, 1 to 50 (default 3). scroll.
+    public var amount: Int?
+    /// Text: what type types.
+    public var text: String?
+    /// Keys: for key, xdotool key names, combos joined by + and several
+    /// separated by spaces ("ctrl+l", "Return", "ctrl+shift+t"); for click
+    /// and scroll, modifiers held during it ("shift", "ctrl").
+    public var keys: String?
+    /// Repeat: how many times key presses Keys, 1 (default) to 50.
+    public var `repeat`: Int?
+    /// HoldMs: key holds Keys down this long, up to 10000 ms, in place of a
+    /// press.
+    public var holdMs: Int?
+    /// Region: screenshot only this part of the screen, in screenshot
+    /// pixels, at up to MaxSide on its long side (a zoom).
+    @Indirect public var region: DesktopRegion?
+    /// Screenshot: also return a screenshot taken after the action.
+    public var screenshot: Bool?
+    /// MaxSide: the long side of the screenshot and of the coordinate space,
+    /// in pixels (DesktopDefaultMaxSide when unset; at most the screen's).
+    public var maxSide: Int?
+
+    public init(
+        kind: DesktopActionKind,
+        x: Int? = nil,
+        y: Int? = nil,
+        toX: Int? = nil,
+        toY: Int? = nil,
+        button: String? = nil,
+        count: Int? = nil,
+        direction: String? = nil,
+        amount: Int? = nil,
+        text: String? = nil,
+        keys: String? = nil,
+        `repeat`: Int? = nil,
+        holdMs: Int? = nil,
+        region: DesktopRegion? = nil,
+        screenshot: Bool? = nil,
+        maxSide: Int? = nil
+    ) {
+        self.kind = kind
+        self.x = x
+        self.y = y
+        self.toX = toX
+        self.toY = toY
+        self.button = button
+        self.count = count
+        self.direction = direction
+        self.amount = amount
+        self.text = text
+        self.keys = keys
+        self.`repeat` = `repeat`
+        self.holdMs = holdMs
+        self.region = region
+        self.screenshot = screenshot
+        self.maxSide = maxSide
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case kind = "kind"
+        case x = "x"
+        case y = "y"
+        case toX = "to_x"
+        case toY = "to_y"
+        case button = "button"
+        case count = "count"
+        case direction = "direction"
+        case amount = "amount"
+        case text = "text"
+        case keys = "keys"
+        case `repeat` = "repeat"
+        case holdMs = "hold_ms"
+        case region = "region"
+        case screenshot = "screenshot"
+        case maxSide = "max_side"
+    }
+}
+
+/// DesktopRegion is a rectangle on the screen, in screenshot pixels.
+public struct DesktopRegion: Codable, Sendable {
+    public var x: Int
+    public var y: Int
+    public var w: Int
+    public var h: Int
+
+    public init(
+        x: Int = 0,
+        y: Int = 0,
+        w: Int = 0,
+        h: Int = 0
+    ) {
+        self.x = x
+        self.y = y
+        self.w = w
+        self.h = h
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case x = "x"
+        case y = "y"
+        case w = "w"
+        case h = "h"
+    }
+}
+
+/// DesktopSize is a width and height in pixels.
+public struct DesktopSize: Codable, Sendable {
+    public var w: Int
+    public var h: Int
+
+    public init(
+        w: Int = 0,
+        h: Int = 0
+    ) {
+        self.w = w
+        self.h = h
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case w = "w"
+        case h = "h"
+    }
+}
+
+/// DesktopPoint is a position in screenshot pixels.
+public struct DesktopPoint: Codable, Sendable {
+    public var x: Int
+    public var y: Int
+
+    public init(
+        x: Int = 0,
+        y: Int = 0
+    ) {
+        self.x = x
+        self.y = y
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case x = "x"
+        case y = "y"
+    }
+}
+
+/// DesktopResult is what a desktop action answers: the facts every action
+/// reports, and the screenshot when one was taken.
+public struct DesktopResult: Codable, Sendable {
+    /// Screen is the real screen's size; Image the coordinate space every
+    /// x and y is in (the screen scaled to MaxSide).
+    @Indirect public var screen: DesktopSize
+    @Indirect public var image: DesktopSize
+    /// Cursor is where the pointer is after the action.
+    @Indirect public var cursor: DesktopPoint
+    /// Started: the desktop was not running and was started for this action.
+    public var started: Bool?
+    /// Resumed: the sandbox was paused and was resumed for this action.
+    public var resumed: Bool?
+    /// Screenshot is the screenshot, when the action took one.
+    @Indirect public var screenshot: DesktopScreenshot?
+
+    public init(
+        screen: DesktopSize,
+        image: DesktopSize,
+        cursor: DesktopPoint,
+        started: Bool? = nil,
+        resumed: Bool? = nil,
+        screenshot: DesktopScreenshot? = nil
+    ) {
+        self.screen = screen
+        self.image = image
+        self.cursor = cursor
+        self.started = started
+        self.resumed = resumed
+        self.screenshot = screenshot
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case screen = "screen"
+        case image = "image"
+        case cursor = "cursor"
+        case started = "started"
+        case resumed = "resumed"
+        case screenshot = "screenshot"
+    }
+}
+
+/// DesktopScreenshot is a screenshot an action took: a JPEG of W by H
+/// pixels, Size bytes.
+public struct DesktopScreenshot: Codable, Sendable {
+    public var w: Int
+    public var h: Int
+    public var size: Int
+    public var contentType: String
+    /// Data is the image, base64, in a REST answer.
+    public var data: String?
+
+    public init(
+        w: Int = 0,
+        h: Int = 0,
+        size: Int = 0,
+        contentType: String = "",
+        data: String? = nil
+    ) {
+        self.w = w
+        self.h = h
+        self.size = size
+        self.contentType = contentType
+        self.data = data
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case w = "w"
+        case h = "h"
+        case size = "size"
+        case contentType = "content_type"
+        case data = "data"
+    }
+}
+
+/// DesktopUpload is the input of the run that uploads an action's screenshot
+/// (Args DesktopUploadArg): the action's run, whose screenshot the box
+/// keeps until then, and the upload URL minted for its size.
+public struct DesktopUpload: Codable, Sendable {
+    public var shot: String
+    public var url: String
+
+    public init(
+        shot: String = "",
+        url: String = ""
+    ) {
+        self.shot = shot
+        self.url = url
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case shot = "shot"
+        case url = "url"
+    }
+}
+
+/// DesktopTypes is a phantom type for gotypegen dependency tracing: the
+/// desktop's request, answer and enum for the SDKs and belt.
+public struct DesktopTypes: Codable, Sendable {
+    public init() {}
 }
 
 /// SandboxPortRequest opens a sandbox's port on its own HTTPS URL
@@ -23466,6 +24445,10 @@ public struct EntitlementResource: RawRepresentable, Codable, Hashable, Sendable
     /// ResourceSandboxMaxVCPUs is the largest sandbox a team may make: its
     /// vCPUs, and memory up to 2 GiB for each.
     public static let resourceSandboxMaxVCPUs = EntitlementResource(rawValue: "sandbox_max_vcpus")
+    /// ResourceSandboxGPUs is how many GPUs one sandbox may have. No row is
+    /// none (LimitClosed): GPU sandboxes are the Enterprise plan's, or a
+    /// team's own override.
+    public static let resourceSandboxGPUs = EntitlementResource(rawValue: "sandbox_gpus")
     /// ResourceSandboxStartsPerMin is how many sandboxes a team may create
     /// or start in a minute.
     public static let resourceSandboxStartsPerMin = EntitlementResource(rawValue: "sandbox_starts_per_min")
@@ -23656,6 +24639,9 @@ public struct NotificationType: RawRepresentable, Codable, Hashable, Sendable {
     public static let taskFailed = NotificationType(rawValue: "task_failed")
     /// Data export
     public static let dataExport = NotificationType(rawValue: "data_export")
+    /// Account deletion: sent once, when the deletion is queued. Not gated by
+    /// the person's preferences.
+    public static let accountDeletion = NotificationType(rawValue: "account_deletion")
     /// System notifications
     public static let systemAlert = NotificationType(rawValue: "system_alert")
     public static let maintenance = NotificationType(rawValue: "maintenance")

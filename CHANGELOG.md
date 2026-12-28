@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.45.0
+
+Types matching api-v1821 (api de0c3b109). API key pause: `ApiKeyDTO.pausedAt` and `pausedReason`, and the error code `api_key_paused`. Engine allocation: `EngineDTO.allocation` (new types `EngineAllocation`, `AllocationAmount`, `AllocationRoom`, `AllocationSlots`, `AllocationGPUs`, `AllocationSandboxGPUs`, `AllocationNewSandboxes`, `AllocationOthers`, `AllocationUnit`, `AllocationTakes` and `AllocationRefusal`). Sandbox disk policy: `EngineCapacity.sandboxDisk` (`SandboxDisk`, `SandboxDiskPolicy`, `SandboxDiskKept`, `SandboxDiskLimit`). Desktop types: `DesktopAction`, `DesktopActionKind`, `DesktopPoint`, `DesktopRegion`, `DesktopResult`, `DesktopScreenshot`, `DesktopSize`, `DesktopTypes` and `DesktopUpload`. `ErrorAction` and `ErrorActionMeta` on `DeployWarning.action` and `ScopeRefusedMeta.action`. Also `StartSandboxRequest.waitForStartSlot` and `CreateSandboxRequest.waitForStartSlot`, `InternalToolsConfig.sandbox` and `SandboxLimitsDTO.gpuDefault` (`SandboxGPUDefault`). `SandboxLimitsDTO.gpuDefault` is required, so decoding limits from an API older than api-v1821 fails. No types removed. `SandboxFileTransferDTO.run` stays `SandboxExecRun` by hand.
+
 `client.chats.moveToBackground(chatId, callId:)`: POST /chats/{id}/tool-invocations/{callId}/background (api-v1792 and later) moves a running sub-agent, app or remote_exec call to the background and returns the `AgentJobDTO` it became.
 
 ## 0.44.0
