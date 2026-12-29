@@ -703,6 +703,19 @@ make test-linux                            # same tests in the swift:5.10 docker
 
 `Examples/agent-run`, `Examples/live-run` and `Examples/live-dictate` are small CLIs on top of the SDK and double as the live end-to-end checks.
 
+### Releasing
+
+SwiftPM resolves this package by git tag, so nothing is published until a tag is pushed: a regenerated `Types.swift` reaches users only with the next tag. The API's `make types` prints a reminder with the latest tag when it changes `Types.swift`.
+
+```bash
+git push origin dev
+git tag -a X.Y.Z -m X.Y.Z    # plain semver, no v prefix
+git push origin X.Y.Z
+make main                    # promote dev to main through a PR
+```
+
+The commit you tag moves the `## Unreleased` notes in `CHANGELOG.md` under a `## X.Y.Z` heading. CI (`.github/workflows/ci.yml`) runs `swift test` on macOS and Linux for pushes to `dev` and `main`, tags and PRs. `make main` pushes `dev`, opens a `dev` → `main` PR, and retries `git push origin dev:main` every 15 s for up to 10 minutes until the PR's required checks pass.
+
 ## License
 
 MIT
