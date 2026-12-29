@@ -81,6 +81,15 @@ public struct ChatsAPI: Sendable {
         try await client.decode(client.send(client.request("chats/\(chatId)/tool-invocations/\(callId)/background")))
     }
 
+    /// POST /chats/{id}/send-now: the chat's turn takes up what the person
+    /// queued now. Its running sub-agent, app and remote_exec calls move to
+    /// the background and the turn goes on; with none to move the turn is
+    /// stopped and the queue starts the next. Background jobs run on. With
+    /// nothing queued it does nothing. Needs write access to the chat.
+    public func sendNow(_ chatId: String) async throws {
+        _ = try await client.send(client.request("chats/\(chatId)/send-now"))
+    }
+
     /// POST /chats/messages/{id}/cancel: cancel a queued message.
     public func cancelMessage(_ messageId: String) async throws {
         _ = try await client.send(client.request("chats/messages/\(messageId)/cancel"))
