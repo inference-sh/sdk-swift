@@ -237,6 +237,12 @@ public func chatReducer(_ state: AgentChatState, _ action: ChatAction) -> AgentC
         if update.fields.contains("active_run_id"), merged.activeRun?.id != update.values["active_run_id"]?.stringValue {
             merged.activeRun = nil
         }
+        // A status the run contradicts (idle while the run held here still
+        // works) is newer than the run: its end was missed. The run would
+        // keep `isBusy` true, so it goes.
+        if update.fields.contains("status"), merged.status == .idle, merged.activeRun.map(deriveChatStatus) != .idle {
+            merged.activeRun = nil
+        }
         var next = state
         next.chat = merged
         return next
