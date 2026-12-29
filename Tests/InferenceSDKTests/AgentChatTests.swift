@@ -338,6 +338,12 @@ final class AgentChatTests: XCTestCase {
         XCTAssertFalse(next.chat?.isBusy ?? true)
     }
 
+    func testIdleStatusDropsAWorkingRunItDoesNotName() {
+        let next = chatReducer(busyState(), .mergeChatFields(update(["id": "c1", "status": "idle"], fields: ["id", "status"])))
+        XCTAssertNil(next.chat?.activeRun)
+        XCTAssertFalse(next.chat?.isBusy ?? true)
+    }
+
     func testPartialChatForAnotherChatIsDropped() {
         let next = chatReducer(busyState(), .mergeChatFields(update(["id": "c2", "status": "idle"], fields: ["id", "status"])))
         XCTAssertEqual(next.chat?.status, .busy)
