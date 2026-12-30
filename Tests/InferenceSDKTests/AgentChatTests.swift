@@ -351,6 +351,24 @@ final class AgentChatTests: XCTestCase {
         XCTAssertEqual(other.chat?.activeRun?.state, .working)
     }
 
+    func testRevisionsChangeOnlyForWrittenMessages() {
+        let a = ChatMessageDTO(id: "a", visibility: .private, order: 1, status: .ready, role: .user)
+        let b = ChatMessageDTO(id: "b", visibility: .private, order: 2, status: .pending, role: .assistant)
+        var state = chatReducer(.initial, .setMessages([a, b]))
+        let ra = state.revisions["a"], rb = state.revisions["b"]
+        XCTAssertNotNil(ra)
+        state = chatReducer(state, .deltaToken(messageId: "b", ["response": .string("hi")]))
+        XCTAssertEqual(state.revisions["a"], ra)
+        XCTAssertNotEqual(state.revisions["b"], rb)
+        let rb2 = state.revisions["b"]
+        state = chatReducer(state, .mergeMessageFields(update(["id": "b", "status": "ready"], fields: ["id", "status"])))
+        XCTAssertNotEqual(state.revisions["b"], rb2)
+        XCTAssertEqual(state.revisions["a"], ra)
+        state = chatReducer(state, .setMessages([a]))
+        XCTAssertNil(state.revisions["b"])
+        XCTAssertNotEqual(state.revisions["a"], ra)
+    }
+
     func testPartialMessageMerges() {
         var state = chatReducer(.initial, .setChat(chat("c1")))
         let original = ChatMessageDTO(id: "m7", visibility: .private, order: 7, status: .pending, role: .assistant,

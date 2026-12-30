@@ -50,6 +50,11 @@ public struct AgentChatState {
     public var hasOlderMessages: Bool?
     /// Agent info fetched from the backend (description, example_prompts).
     public var agentInfo: AgentInfo?
+    /// Each message's revision: it changes whenever the reducer writes that
+    /// message, so a client can rebuild only what changed (a streamed token
+    /// touches one message). Not in js.
+    public private(set) var revisions: [String: Int] = [:]
+    private var clock = 0
 
     public init(
         chatId: String? = nil,
@@ -73,6 +78,19 @@ public struct AgentChatState {
 
     /// js reducer.ts `initialState`.
     public static let initial = AgentChatState()
+
+    /// `ids` were written: each gets a new revision.
+    mutating func touch<S: Sequence<String>>(_ ids: S) {
+        clock += 1
+        for id in ids { revisions[id] = clock }
+    }
+
+    /// `messages` replaced wholesale: every message gets a new revision and
+    /// gone ones are forgotten.
+    mutating func touchAll() {
+        clock += 1
+        revisions = Dictionary(messages.map { ($0.id, clock) }, uniquingKeysWith: { a, _ in a })
+    }
 }
 
 // MARK: - Actions (js agent/types.ts ChatAction)
@@ -211,10 +229,12 @@ public func chatReducer(_ state: AgentChatState, _ action: ChatAction) -> AgentC
             next.connectionStatus = .idle
             next.messageCursor = nil
             next.hasOlderMessages = nil
+            next.touchAll()
             return next
         }
         next.chat = chat
         next.messages = (chat.chatMessages ?? []).sorted { $0.order < $1.order }
+        next.touchAll()
         // js reads _messageCursor/_hasOlderMessages off the DTO; absent here
         // (see header), so this clears them like js does when they are unset.
         next.messageCursor = nil
@@ -285,6 +305,7 @@ public func chatReducer(_ state: AgentChatState, _ action: ChatAction) -> AgentC
     case .setMessages(let messages):
         var next = state
         next.messages = messages
+        next.touchAll()
         return next
 
     case .prependMessages(let older, let cursor, let hasMore):
@@ -292,6 +313,7 @@ public func chatReducer(_ state: AgentChatState, _ action: ChatAction) -> AgentC
         let deduped = older.filter { !existingIds.contains($0.id) }
         var next = state
         next.messages = (deduped + state.messages).sorted { $0.order < $1.order }
+        next.touch(deduped.map(\.id))
         next.messageCursor = cursor
         next.hasOlderMessages = hasMore
         return next
@@ -304,9 +326,11 @@ public func chatReducer(_ state: AgentChatState, _ action: ChatAction) -> AgentC
             var updated = message
             if updated.content == nil { updated.content = existing.content ?? [] }
             next.messages[existingIndex] = keepStreamedBlocks(updated, existing: existing)
+            next.touch([message.id])
             return next
         }
         next.messages = (state.messages + [message]).sorted { $0.order < $1.order }
+        next.touch([message.id])
         return next
 
     case .mergeMessageFields(let update):
@@ -317,11 +341,13 @@ public func chatReducer(_ state: AgentChatState, _ action: ChatAction) -> AgentC
         guard let merged = applying.applied(to: state.messages[index], clearingOmitted: false) else { return state }
         var next = state
         next.messages[index] = keepStreamedBlocks(merged, existing: state.messages[index])
+        next.touch([state.messages[index].id])
         return next
 
     case .addMessage(let message):
         var next = state
         next.messages = (state.messages + [message]).sorted { $0.order < $1.order }
+        next.touch([message.id])
         return next
 
     case .deltaToken(let messageId, let output):
@@ -349,6 +375,7 @@ public func chatReducer(_ state: AgentChatState, _ action: ChatAction) -> AgentC
         target.content = content
         var next = state
         next.messages[targetIndex] = target
+        next.touch([messageId])
         return next
 
     case .setConnectionStatus(let status):
