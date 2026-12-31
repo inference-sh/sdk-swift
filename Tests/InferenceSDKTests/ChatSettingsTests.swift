@@ -89,4 +89,25 @@ final class ChatSettingsTests: XCTestCase {
         XCTAssertNil(session.state.error)
         session.reset()
     }
+
+    /// An answer the API refuses (409: the run already holds the scope) is
+    /// thrown to the card, not shown as a chat error or a lost connection.
+    @MainActor
+    func testRefusedInterruptAnswerLeavesStateAlone() async throws {
+        var client = InferenceClient(apiKey: "k")
+        client.transport = StubProtocol.start { _, _ in
+            .init(status: 409, body: Data(#"{"title":"Conflict","detail":"this run cannot be given store:pricing: the run already holds store:pricing"}"#.utf8))
+        }
+        let session = AgentChatSession(client: client, agent: "a/b")
+        session.setChatId("c1")
+        do {
+            try await session.resolveInterrupt("i1", decision: "allow")
+            XCTFail("expected 409")
+        } catch InferenceError.http(let status, _) {
+            XCTAssertEqual(status, 409)
+        }
+        XCTAssertNil(session.state.error)
+        XCTAssertNotEqual(session.state.connectionStatus, .error)
+        session.reset()
+    }
 }
