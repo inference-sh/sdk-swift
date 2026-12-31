@@ -237,9 +237,17 @@ public final class AgentChatSession {
         try await surfacing(connection: false) { try await self.client.chats.cancelMessage(messageId) }
     }
 
+    /// Answer an interrupt (POST /interrupts/{id}/resolve). An answer the
+    /// API refuses (any HTTP status: already answered, not theirs to give,
+    /// a run that cannot be given the scope) is thrown without touching
+    /// `state`: the card that asked shows it, and the chat and its
+    /// connection are as they were. Not reaching the API is surfaced.
     public func resolveInterrupt(_ interruptId: String, decision: String) async throws {
-        try await surfacing { _ = try await self.client.resolveInterrupt(interruptId, decision: decision) }
+        try await surfacing(passing: Self.httpStatuses) { _ = try await self.client.resolveInterrupt(interruptId, decision: decision) }
     }
+
+    /// Every status an HTTP answer can carry: the API answered.
+    private static let httpStatuses = Set(100..<600)
 
     /// Fetch the page before the current cursor. Returns whether more remain.
     @discardableResult
